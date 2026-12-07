@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import useRecords from '../../shared/useRecords';
 import { listUsers, assignUserRole } from './userService';
-import { listOrganizations } from '../organizations/organizationService';
+import useOrganizations from '../organizations/useOrganizations';
 import Section from '../../components/Section';
 import Field from '../../components/Field';
 import ErrorMessage from '../../components/ErrorMessage';
@@ -68,7 +68,7 @@ function UserRow({ user, organizations, self, onSave, busy }) {
 export default function UserManagementSection() {
   const { profile } = useAuth();
   const users = useRecords(listUsers);
-  const organizations = useRecords(() => listOrganizations(profile));
+  const organizations = useOrganizations(profile);
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);

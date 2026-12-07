@@ -40,7 +40,9 @@ export default function OrganizationForm({ initial, onSubmit, onCancel, busy }) 
         </Field>
       </div>
       <div className="form-actions">
-        <button disabled={busy}>{busy ? 'Saving…' : 'Save organization'}</button>
+        <button disabled={busy}>
+          {busy ? 'Saving…' : initial.id ? 'Save changes' : 'Add organization'}
+        </button>
         <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
           Cancel
         </button>

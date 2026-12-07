@@ -24,3 +24,15 @@ it('accepts an email change and explains verification before switching login ema
   expect(await screen.findByRole('status')).toHaveTextContent('verification link');
   expect(mocks.changeCredentials).toHaveBeenCalledWith({ email: 'new@example.com', password: '' });
 });
+
+it('reports a committed name change separately when the credential change fails', async () => {
+  mocks.changeCredentials.mockRejectedValueOnce({ code: 'auth/requires-recent-login' });
+  render(<ProfileSection />);
+  fireEvent.change(screen.getByLabelText('Full name'), { target: { value: 'New name' } });
+  fireEvent.change(screen.getByLabelText(/new password/i), {
+    target: { value: 'example-password' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Change password failed.');
+  expect(screen.getByRole('status')).toHaveTextContent('Name saved.');
+});

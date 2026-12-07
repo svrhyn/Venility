@@ -2,20 +2,59 @@ import {
   collection,
   doc,
   deleteDoc,
-  getDoc,
+  onSnapshot,
+  query,
   runTransaction,
   serverTimestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import { db } from '../../firebase/firebase';
-import { listRecords } from '../../shared/firestore';
+import { recordsFrom } from '../../shared/firestore';
 import { canCreateOrganization, organizationValues } from '../../shared/validation';
 
-export async function listOrganizations(profile) {
-  if (profile.role !== 'officer') return listRecords('organizations');
-  if (!profile.organizationId) return [];
-  const snapshot = await getDoc(doc(db, 'organizations', profile.organizationId));
-  return snapshot.exists() ? [{ ...snapshot.data(), id: snapshot.id }] : [];
+export function watchOrganizations(role, organizationId, onData, onError) {
+  const organizations = collection(db, 'organizations');
+  const directory =
+    role === 'admin' ? organizations : query(organizations, where('status', '==', 'active'));
+  // The assigned organization remains manageable even if it is not in the directory.
+  const assigned = role === 'officer' && organizationId ? doc(organizations, organizationId) : null;
+  let publicRecords;
+  let ownRecord = assigned ? undefined : null;
+  function publish() {
+    if (!publicRecords || ownRecord === undefined) return;
+    const records = ownRecord
+      ? [ownRecord, ...publicRecords.filter((record) => record.id !== ownRecord.id)]
+      : publicRecords;
+    onData([...records].sort((a, b) => a.name.localeCompare(b.name)));
+  }
+  const listenerOptions = { includeMetadataChanges: true };
+  const stopDirectory = onSnapshot(
+    directory,
+    listenerOptions,
+    (snapshot) => {
+      if (snapshot.metadata.hasPendingWrites) return;
+      publicRecords = recordsFrom(snapshot);
+      publish();
+    },
+    onError,
+  );
+  const stopAssigned =
+    assigned &&
+    onSnapshot(
+      assigned,
+      listenerOptions,
+      (snapshot) => {
+        if (snapshot.metadata.hasPendingWrites) return;
+        ownRecord = snapshot.exists() ? { ...snapshot.data(), id: snapshot.id } : null;
+        publish();
+      },
+      onError,
+    );
+  return () => {
+    stopDirectory();
+    stopAssigned?.();
+  };
 }
 export async function createOrganization(values, profile) {
   if (!canCreateOrganization(profile)) throw new Error('You already belong to an organization.');
@@ -23,15 +62,16 @@ export async function createOrganization(values, profile) {
   await runTransaction(db, async (transaction) => {
     const userRef = doc(db, 'users', profile.id);
     const user = await transaction.get(userRef);
-    if (!canCreateOrganization(user.data()))
+    const actor = user.data();
+    if (!actor || actor.role !== profile.role || !canCreateOrganization(actor))
       throw new Error('Your organization assignment has changed. Reload this page.');
     transaction.set(reference, {
       ...organizationValues(values),
-      used: profile.role === 'officer',
+      used: actor.role === 'officer',
       createdBy: profile.id,
       createdAt: serverTimestamp(),
     });
-    if (profile.role === 'officer') transaction.update(userRef, { organizationId: reference.id });
+    if (actor.role === 'officer') transaction.update(userRef, { organizationId: reference.id });
   });
 }
 export const saveOrganization = (id, values) =>

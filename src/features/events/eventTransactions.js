@@ -89,10 +89,17 @@ async function clearExpiredBookings(database, roomId) {
 
 export async function saveEventRecord(database, id, values, profile) {
   validateEvent(values);
+  if (
+    profile.role !== 'admin' &&
+    (profile.role !== 'officer' || profile.organizationId !== values.organizationId)
+  )
+    throw new Error('You can manage events only for your assigned organization.');
   const reference = id ? doc(database, 'events', id) : doc(collection(database, 'events'));
   await runTransaction(database, async (transaction) => {
     const existingSnapshot = id ? await transaction.get(reference) : null;
     const existing = existingSnapshot ? requireRecord(existingSnapshot, 'Event') : null;
+    if (existing && existing.organizationId !== values.organizationId)
+      throw new Error('An existing event cannot be moved to another organization.');
     if (existing && ['cancelled', 'completed'].includes(existing.status))
       throw new Error('Cancelled and completed events cannot be edited.');
     const room = requireRecord(
@@ -176,6 +183,21 @@ export async function changeEventStatus(database, eventId, status, actorId, note
     const event = requireRecord(await transaction.get(eventRef), 'Event');
     const reservationRef = doc(database, 'reservations', eventId);
     const reservation = requireRecord(await transaction.get(reservationRef), 'Reservation');
+    if (status === 'approved') {
+      if (event.status !== 'pending') throw new Error('Only pending events can be approved.');
+      if (reservation.status !== 'approved')
+        throw new Error('Approve the room reservation before approving this event.');
+    }
+    if (status === 'pending' || status === 'approved') {
+      const organization = requireRecord(
+        await transaction.get(doc(database, 'organizations', event.organizationId)),
+        'Organization',
+      );
+      if (organization.status !== 'active')
+        throw new Error('Reactivate the organization before publishing or submitting its events.');
+      if (asDate(event.startsAt) <= new Date())
+        throw new Error('The event must start in the future.');
+    }
     const removingBooking = ['cancelled', 'rejected'].includes(status);
     let scheduleRef;
     let schedule;

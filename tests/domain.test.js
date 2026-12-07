@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { validateEvent, validateRoom } from '../src/shared/validation.js';
+import { eventDateError, validateEvent, validateRoom } from '../src/shared/validation.js';
 import { intervalsOverlap, updateSchedule } from '../src/features/reservations/bookingPolicy.js';
 import { fromManilaInput, toManilaInput } from '../src/shared/dateTime.js';
 
@@ -61,4 +61,16 @@ it('round-trips Manila date inputs independent of the host timezone', () => {
   const date = fromManilaInput('2030-01-01T09:30');
   expect(date.toISOString()).toBe('2030-01-01T01:30:00.000Z');
   expect(toManilaInput(date)).toBe('2030-01-01T09:30');
+});
+
+it.each([
+  ['2026-12-08T13:30', '2026-12-08T11:51', false],
+  ['2026-12-08T13:30', '2026-12-08T13:30', false],
+  ['2026-12-08T13:30', '2026-12-08T15:30', true],
+  ['2026-12-08T22:00', '2026-12-09T01:00', true],
+  ['', '2026-12-09T01:00', false],
+  ['2026-12-08T13:30', '', false],
+  ['2026-11-31T13:30', '2026-12-08T15:30', false],
+])('validates Manila event range %s to %s', (start, end, valid) => {
+  expect(!eventDateError(fromManilaInput(start), fromManilaInput(end))).toBe(valid);
 });

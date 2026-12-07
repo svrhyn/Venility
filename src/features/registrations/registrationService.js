@@ -1,15 +1,12 @@
 import { doc, runTransaction, serverTimestamp, where } from 'firebase/firestore';
 import { db } from '../../firebase/firebase';
-import { listRecords, scopeToOrganization } from '../../shared/firestore';
+import { listManagedRecords, listRecords } from '../../shared/firestore';
 
 export const participationId = (eventId, studentId) => `${eventId}_${studentId}`;
 export const listRegistrations = (profile) =>
-  listRecords(
-    'registrations',
-    ...(profile.role === 'student'
-      ? [where('studentId', '==', profile.id)]
-      : scopeToOrganization(profile)),
-  );
+  profile.role === 'student'
+    ? listRecords('registrations', where('studentId', '==', profile.id))
+    : listManagedRecords('registrations', profile);
 
 export async function registerForEvent(eventId, profile) {
   const reference = doc(db, 'registrations', participationId(eventId, profile.id));

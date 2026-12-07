@@ -1,20 +1,43 @@
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut,
   verifyBeforeUpdateEmail,
   updatePassword,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { auth, db } from '../firebase/firebase';
+import { reportFirebaseError } from '../shared/errors';
 
 export async function signIn(email, password) {
   const result = await signInWithEmailAndPassword(auth, email.trim(), password);
-  const reference = doc(db, 'users', result.user.uid);
-  const profile = await getDoc(reference);
-  if (profile.exists() && profile.data().email !== result.user.email)
-    await updateDoc(reference, { email: result.user.email });
+  // Profile email is a mirror, not part of the Firebase Auth sign-in operation.
+  syncProfileEmail(result.user).catch((reason) =>
+    reportFirebaseError('Sync profile email', reason),
+  );
   return result;
+}
+
+async function syncProfileEmail(user) {
+  const reference = doc(db, 'users', user.uid);
+  const profile = await getDoc(reference);
+  if (
+    auth.currentUser?.uid === user.uid &&
+    profile.exists() &&
+    profile.data().email !== user.email
+  ) {
+    await updateDoc(reference, { email: user.email });
+  }
+}
+
+export async function requestPasswordReset(email) {
+  try {
+    await sendPasswordResetEmail(auth, email.trim());
+  } catch (reason) {
+    // Older Firebase projects can still report whether this address exists.
+    if (reason.code !== 'auth/user-not-found') throw reason;
+  }
 }
 export const signOutUser = () => signOut(auth);
 export async function createStudentProfile(user, fullName) {

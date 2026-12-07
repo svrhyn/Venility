@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import { changeCredentials } from '../../auth/authService';
 import { saveProfile } from './userService';
 import Section from '../../components/Section';
 import Field from '../../components/Field';
 import ErrorMessage from '../../components/ErrorMessage';
-import { readableError } from '../../shared/errors';
+import { readableError, reportFirebaseError } from '../../shared/errors';
 
 export default function ProfileSection() {
   const { user, profile } = useAuth();
@@ -15,23 +15,42 @@ export default function ProfileSection() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
+  const pending = useRef(false);
   async function submit(event) {
     event.preventDefault();
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError('');
     setMessage('');
+    const completed = [];
+    let operation = 'Save profile name';
     try {
-      await saveProfile(profile.id, fullName);
-      const result = await changeCredentials({ email, password });
-      setPassword('');
-      setMessage(
-        result.verificationSent
-          ? 'Profile saved. Check your new email for a verification link, then sign out and sign in with the new email to finish the change.'
-          : 'Your profile has been updated.',
-      );
+      if (fullName.trim() !== profile.fullName) {
+        await saveProfile(profile.id, fullName);
+        completed.push('Name saved.');
+      }
+      if (password) {
+        operation = 'Change password';
+        await changeCredentials({ password });
+        setPassword('');
+        completed.push('Password changed.');
+      }
+      if (email.trim() !== user.email) {
+        operation = 'Request email verification';
+        const result = await changeCredentials({ email, password: '' });
+        if (result.verificationSent)
+          completed.push(
+            'Check your new email for a verification link, then sign in with the new email.',
+          );
+      }
+      if (!completed.length) completed.push('No changes to save.');
     } catch (reason) {
-      setError(readableError(reason));
+      reportFirebaseError(operation, reason);
+      setError(`${operation} failed. ${readableError(reason)}`);
     } finally {
+      setMessage(completed.join(' '));
+      pending.current = false;
       setBusy(false);
     }
   }

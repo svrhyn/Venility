@@ -1,16 +1,18 @@
 import { useAuth } from '../../auth/AuthProvider';
 import RecordManager from '../../components/RecordManager';
 import RoomForm from './RoomForm';
+import useRecords from '../../shared/useRecords';
 import { listRooms, createRoom, saveRoom, archiveRoom, deleteRoom } from './roomService';
 
 export default function RoomSection() {
   const { profile } = useAuth();
+  const records = useRecords(listRooms, [], 'rooms');
   return (
     <RecordManager
       title="Rooms & facilities"
       subtitle="Check Reservations for availability by date"
-      load={listRooms}
-      dependencies={[]}
+      recordLabel="room"
+      records={records}
       create={createRoom}
       save={saveRoom}
       archive={archiveRoom}
@@ -20,7 +22,7 @@ export default function RoomSection() {
       columns={[
         { label: 'Location', render: (room) => room.building },
         { label: 'Capacity', render: (room) => `${room.capacity} people` },
-        { label: 'Equipment', render: (room) => room.equipment.join(', ') || '—' },
+        { label: 'Equipment', render: (room) => room.equipment?.join(', ') || '—' },
       ]}
     />
   );

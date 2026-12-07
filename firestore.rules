@@ -4,8 +4,9 @@ service cloud.firestore {
   function signedIn() { return request.auth != null; }
   function me() { return get(/databases/$(database)/documents/users/$(request.auth.uid)).data; }
   function admin() { return signedIn() && me().role == 'admin'; }
-  function officer(org) { return signedIn() && me().role == 'officer' && me().organizationId == org; }
+  function officer(org) { return signedIn() && org is string && me().role == 'officer' && me().organizationId == org; }
   function manager(org) { return admin() || officer(org); }
+  function directoryReader() { return signedIn() && me().role in ['admin','officer','student']; }
   function text(v) { return v is string && v.size() <= 2000; }
   function nonempty(v) { return text(v) && v.size() > 0; }
   function eventAfter(id) { return getAfter(/databases/$(database)/documents/events/$(id)).data; }
@@ -32,9 +33,12 @@ service cloud.firestore {
     && request.resource.data.email == request.auth.token.email && request.resource.data.role == 'student'
     && request.resource.data.organizationId == null && request.resource.data.createdAt == request.time;
    allow update: if signedIn() && ((admin() && valid(request.resource.data)
+     && (request.resource.data.organizationId == resource.data.organizationId || request.resource.data.organizationId == null
+       || getAfter(/databases/$(database)/documents/organizations/$(request.resource.data.organizationId)).data.status == 'active')
      && request.resource.data.email == resource.data.email && request.resource.data.createdAt == resource.data.createdAt)
     || (request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['fullName','email'])
-      && nonempty(request.resource.data.fullName) && request.resource.data.email == request.auth.token.email)
+      && nonempty(request.resource.data.fullName)
+      && (request.resource.data.email == resource.data.email || request.resource.data.email == request.auth.token.email))
     || (request.auth.uid == uid && joining()));
   }
   match /organizations/{org} {
@@ -44,7 +48,9 @@ service cloud.firestore {
      && text(d.adviserName) && text(d.presidentName) && d.status in ['active','inactive']
      && d.createdBy is string && d.createdAt is timestamp && d.used is bool;
    }
-   allow read: if signedIn();
+   // Non-managers must constrain directory queries to active organizations.
+   allow get: if admin() || officer(org) || (directoryReader() && resource.data.status == 'active');
+   allow list: if admin() || (directoryReader() && resource.data.status == 'active');
    allow create: if signedIn() && valid(request.resource.data) && request.resource.data.createdBy == request.auth.uid
     && request.resource.data.createdAt == request.time && request.resource.data.used == (me().role == 'officer') && (admin() || (me().role == 'officer' && me().organizationId == null
      && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.organizationId == org));
@@ -165,7 +171,8 @@ service cloud.firestore {
     let e = old.entries[d.index];
     return d.action == 'remove' && e.eventId == d.eventId && d.entries == old.entries.removeAll([e])
      && d.eventIds == old.eventIds.removeAll([d.eventId]) && d.entries.size() == old.entries.size() - 1
-     && (e.endsAt <= request.time || bookingAfter(d.eventId).status != 'approved');
+     && (e.endsAt <= request.time || bookingAfter(d.eventId).status != 'approved')
+     && (admin() || officer(bookingAfter(d.eventId).organizationId));
    }
    allow read: if signedIn() && me().role in ['admin','officer'];
    allow create: if admin() && shape(request.resource.data) && insert(request.resource.data, {'entries': [], 'eventIds': []});

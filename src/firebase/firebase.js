@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, connectAuthEmulator } from 'firebase/auth';
+import { browserSessionPersistence, connectAuthEmulator, initializeAuth } from 'firebase/auth';
 import { getFirestore, connectFirestoreEmulator } from 'firebase/firestore';
 
 const config = {
@@ -11,7 +11,7 @@ const config = {
 
 export const firebaseConfigured = Object.values(config).every(Boolean);
 const app = firebaseConfigured ? initializeApp(config) : null;
-export const auth = app ? getAuth(app) : null;
+export const auth = app ? initializeAuth(app, { persistence: browserSessionPersistence }) : null;
 export const db = app ? getFirestore(app) : null;
 
 if (app && import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'true') {

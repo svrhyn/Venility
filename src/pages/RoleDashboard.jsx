@@ -14,7 +14,7 @@ export default function RoleDashboard({ role }) {
   const [selected, setSelected] = useState('Overview');
   const sections =
     role === 'student'
-      ? ['Overview', 'Events', 'My registrations', 'My profile']
+      ? ['Overview', 'Events', 'Organizations', 'My registrations', 'My profile']
       : [
           'Overview',
           'Rooms & facilities',

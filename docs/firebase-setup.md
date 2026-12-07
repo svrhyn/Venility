@@ -1,6 +1,6 @@
 # Firebase connection guide
 
-Your Firebase project is already created, Venility Web is registered, Email/Password is enabled, and Firestore exists. These are the remaining steps to connect the local application.
+The original setup recorded that Venility Web was registered, Email/Password was enabled, and Firestore existed. Confirm those settings in the selected project before using the live app.
 
 ## 1. Add your web app configuration
 
@@ -22,7 +22,7 @@ These Vite variables identify the web app and are included in the browser bundle
 
 ## 2. Publish Firestore Rules
 
-The current live rules deny all reads and writes. In **Databases & Storage → Firestore Database → Rules**, replace the contents with the repository's complete `firestore.rules` and click **Publish** when ready to enable the application.
+In **Databases & Storage → Firestore Database → Rules**, compare the deployed rules with the repository's complete `firestore.rules`. Publish the checked-in rules only when authorized, after emulator verification. No remote rules were read or published during local development.
 
 Do not replace them with a public allow-all rule. The checked-in rules validate student profiles, role boundaries, organization links, event transitions, bookings, registrations, and attendance. They have local emulator tests.
 
@@ -60,25 +60,30 @@ As admin create an available room. As officer create an organization and an even
 
 Collections appear automatically when records are first written. No need to manually create empty collections.
 
+## Password reset
+
+In **Authentication → Sign-in method**, confirm **Email/Password** is enabled. The login page's **Forgot password?** flow uses Firebase's hosted reset handler and does not require a custom redirect domain or mail service. Review the **Password reset** email under **Authentication → Templates**. If the project offers email enumeration protection, keep it enabled. Verify actual delivery with an approved test account; the emulator checks the reset request without sending an email. Firebase's session persistence keeps sign-in across refreshes within the tab's browser session, not across independent sessions.
+
 ## Local emulators
 
-Use this configuration for development that must not touch your live project:
+For development that must not touch the live project, set these overrides in the PowerShell window that will start Vite. They take precedence over `.env.local` without editing it:
 
-```dotenv
-VITE_FIREBASE_API_KEY=demo-key
-VITE_FIREBASE_AUTH_DOMAIN=demo-venility.firebaseapp.com
-VITE_FIREBASE_PROJECT_ID=demo-venility
-VITE_FIREBASE_APP_ID=demo-app
-VITE_USE_FIREBASE_EMULATORS=true
+```powershell
+$env:VITE_FIREBASE_API_KEY='demo-key'
+$env:VITE_FIREBASE_AUTH_DOMAIN='demo-venility.firebaseapp.com'
+$env:VITE_FIREBASE_PROJECT_ID='demo-venility'
+$env:VITE_FIREBASE_APP_ID='demo-app'
+$env:VITE_USE_FIREBASE_EMULATORS='true'
+npm.cmd run dev -- --port 5174 --strictPort
 ```
 
 Requires Java 21+ for Firestore. Start emulators in one terminal:
 
 ```powershell
-npm.cmd exec firebase emulators:start -- --project demo-venility --only auth,firestore
+npm.cmd exec -- firebase emulators:start --project demo-venility --only auth,firestore
 ```
 
-Then start Vite in another terminal. Firebase CLI prints the Emulator UI URL; the app uses Authentication on 9099 and Firestore on 8080.
+Firebase CLI prints the Emulator UI URL; the app uses Authentication on 9099 and Firestore on 8080.
 
 To exercise the full UI, with both emulators and Vite running:
 

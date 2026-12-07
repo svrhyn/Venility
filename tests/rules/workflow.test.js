@@ -138,6 +138,60 @@ it('rejects self-promotion, profile reassignment, and cross-student reads', asyn
   await assertFails(getDoc(doc(db, 'users/student2')));
   await assertSucceeds(updateDoc(doc(db, 'users/student'), { fullName: 'New Name' }));
 });
+
+it('keeps inactive organizations private and exposes the same ID after reactivation', async () => {
+  const admin = dbFor('admin');
+  const student = dbFor('student');
+  const officer = dbFor('officer');
+  const outsider = dbFor('outsider');
+  const org = doc(admin, 'organizations/org');
+  const stored = (await getDoc(org)).data();
+  await assertSucceeds(
+    setDoc(doc(admin, 'organizations/new'), {
+      ...stored,
+      status: 'inactive',
+      used: false,
+      createdAt: serverTimestamp(),
+    }),
+  );
+  const activeDirectory = (db) =>
+    query(collection(db, 'organizations'), where('status', '==', 'active'));
+  const directoryIds = async (db) =>
+    (await assertSucceeds(getDocs(activeDirectory(db)))).docs.map((item) => item.id);
+  expect(await directoryIds(student)).toEqual(['org']);
+  await assertFails(getDoc(doc(student, 'organizations/new')));
+  await assertFails(getDocs(collection(student, 'organizations')));
+  await assertFails(getDocs(activeDirectory(environment.unauthenticatedContext().firestore())));
+  await assertFails(updateDoc(doc(officer, 'organizations/new'), { status: 'active' }));
+  await assertSucceeds(updateDoc(doc(admin, 'organizations/new'), { status: 'active' }));
+  expect(await directoryIds(student)).toEqual(['new', 'org']);
+  expect(await directoryIds(officer)).toEqual(['new', 'org']);
+  await assertSucceeds(updateDoc(org, { status: 'inactive' }));
+  await assertSucceeds(getDoc(doc(officer, 'organizations/org')));
+  await assertFails(getDoc(doc(outsider, 'organizations/org')));
+  expect(await directoryIds(student)).toEqual(['new']);
+  await assertFails(updateDoc(doc(student, 'organizations/new'), { status: 'inactive' }));
+  await assertFails(updateDoc(doc(officer, 'users/officer'), { organizationId: 'new' }));
+  await assertSucceeds(updateDoc(doc(officer, 'organizations/org'), { status: 'active' }));
+  expect(await directoryIds(student)).toEqual(['new', 'org']);
+});
+
+it('allows directory event queries without exposing another organization’s drafts', async () => {
+  const admin = dbFor('admin');
+  await approveBooking(admin, 'eventA', 'admin', '');
+  await changeEventStatus(admin, 'eventA', 'approved', 'admin');
+  for (const uid of ['student', 'outsider']) {
+    const db = dbFor(uid);
+    const events = collection(db, 'events');
+    await assertFails(getDocs(query(events, where('organizationId', '==', 'org'))));
+    const published = await assertSucceeds(
+      getDocs(
+        query(events, where('status', '==', 'approved'), where('organizationId', '==', 'org')),
+      ),
+    );
+    expect(published.docs.map((item) => item.id)).toEqual(['eventA']);
+  }
+});
 it('allows one-time organization creation only with the matching profile update', async () => {
   const db = dbFor('newOfficer');
   const organization = {
@@ -185,7 +239,17 @@ it('permits adjacent bookings and rejects forged approvals or missing guards', a
 });
 it('requires reservation approval before event approval and atomically cancels the booking', async () => {
   const db = dbFor('admin');
-  await assertFails(changeEventStatus(db, 'eventA', 'approved', 'admin', ''));
+  await expect(changeEventStatus(db, 'eventA', 'approved', 'admin', '')).rejects.toThrow(
+    /approve the room reservation/i,
+  );
+  await assertFails(
+    updateDoc(doc(db, 'events/eventA'), {
+      status: 'approved',
+      updatedAt: serverTimestamp(),
+      everPublished: true,
+      reviewedBy: 'admin',
+    }),
+  );
   await approveBooking(db, 'eventA', 'admin', '');
   await assertSucceeds(changeEventStatus(db, 'eventA', 'approved', 'admin', ''));
   await assertSucceeds(changeEventStatus(dbFor('officer'), 'eventA', 'cancelled', 'officer', ''));
@@ -333,9 +397,21 @@ it('preserves publication history when a published event is edited back to draft
 
 it('blocks proposals and approvals for an inactive organization', async () => {
   const db = dbFor('admin');
+  await approveBooking(db, 'eventC', 'admin', '');
   await updateDoc(doc(db, 'organizations/org'), { status: 'inactive' });
   await assertFails(approveBooking(db, 'eventA', 'admin', ''));
-  await assertFails(changeEventStatus(db, 'eventA', 'approved', 'admin', ''));
+  await expect(changeEventStatus(db, 'eventC', 'approved', 'admin', '')).rejects.toThrow(
+    /reactivate/i,
+  );
+  await assertFails(
+    updateDoc(doc(db, 'events/eventC'), {
+      status: 'approved',
+      updatedAt: serverTimestamp(),
+      everPublished: true,
+      reviewedBy: 'admin',
+    }),
+  );
+  expect((await getDoc(doc(db, 'events/eventC'))).data().status).toBe('pending');
 });
 
 it('only allows a profile email to match the authenticated email', async () => {
@@ -379,7 +455,11 @@ it('can cancel a booking even if room capacity was reduced after approval', asyn
 it('approves a third event inserted between two existing bookings', async () => {
   const db = dbFor('admin');
   await environment.withSecurityRulesDisabled(async (context) => {
-    for (const [id, start, end] of [['first', 1, 2], ['second', 5, 6], ['third', 3, 4]]) {
+    for (const [id, start, end] of [
+      ['first', 1, 2],
+      ['second', 5, 6],
+      ['third', 3, 4],
+    ]) {
       const data = event(id, time(start), time(end));
       await setDoc(doc(context.firestore(), 'events', id), data);
       await setDoc(doc(context.firestore(), 'reservations', id), reservation(id, data));
@@ -389,23 +469,38 @@ it('approves a third event inserted between two existing bookings', async () => 
     await approveBooking(db, id, 'admin', '');
     await changeEventStatus(db, id, 'approved', 'admin', '');
   }
-  expect((await getDoc(doc(db, 'roomSchedules/room'))).data().eventIds).toEqual(['first', 'third', 'second']);
+  expect((await getDoc(doc(db, 'roomSchedules/room'))).data().eventIds).toEqual([
+    'first',
+    'third',
+    'second',
+  ]);
 });
 
 it('approves a third reservation after two earlier bookings have expired', async () => {
   const db = dbFor('admin');
   await environment.withSecurityRulesDisabled(async (context) => {
     const entries = [];
-    for (const [id, hoursAgo] of [['expiredFirst', 4], ['expiredSecond', 2]]) {
+    for (const [id, hoursAgo] of [
+      ['expiredFirst', 4],
+      ['expiredSecond', 2],
+    ]) {
       const startsAt = Timestamp.fromMillis(Date.now() - hoursAgo * 3600000);
       const endsAt = Timestamp.fromMillis(startsAt.toMillis() + 3600000);
       const data = { ...event(id, startsAt, endsAt), status: 'completed', everPublished: true };
       await setDoc(doc(context.firestore(), 'events', id), data);
-      await setDoc(doc(context.firestore(), 'reservations', id), { ...reservation(id, data), status: 'approved', reviewedBy: 'admin' });
+      await setDoc(doc(context.firestore(), 'reservations', id), {
+        ...reservation(id, data),
+        status: 'approved',
+        reviewedBy: 'admin',
+      });
       entries.push({ eventId: id, startsAt, endsAt });
     }
     await setDoc(doc(context.firestore(), 'roomSchedules/room'), {
-      entries, eventIds: entries.map((entry) => entry.eventId), action: 'add', eventId: 'expiredSecond', index: 1,
+      entries,
+      eventIds: entries.map((entry) => entry.eventId),
+      action: 'add',
+      eventId: 'expiredSecond',
+      index: 1,
     });
   });
   await approveBooking(db, 'eventA', 'admin', '');

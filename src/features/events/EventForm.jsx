@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import Field from '../../components/Field';
 import { toManilaInput, fromManilaInput } from '../../shared/dateTime';
+import { eventDateError } from '../../shared/validation';
 
 export default function EventForm({ initial, organizations, rooms, onSubmit, onCancel, busy }) {
   const [values, setValues] = useState({
@@ -17,15 +18,17 @@ export default function EventForm({ initial, organizations, rooms, onSubmit, onC
     value: values[name],
     onChange: (event) => setValues({ ...values, [name]: event.target.value }),
   });
+  const dateErrorId = useId();
+  const startsAt = fromManilaInput(values.startsAt);
+  const endsAt = fromManilaInput(values.endsAt);
+  const dateError = eventDateError(startsAt, endsAt);
+  const showDateError = Boolean(dateError && (values.startsAt || values.endsAt));
   return (
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        onSubmit({
-          ...values,
-          startsAt: fromManilaInput(values.startsAt),
-          endsAt: fromManilaInput(values.endsAt),
-        });
+        if (busy || dateError) return;
+        onSubmit({ ...values, startsAt, endsAt });
       }}
     >
       <div className="form-grid">
@@ -64,7 +67,20 @@ export default function EventForm({ initial, organizations, rooms, onSubmit, onC
           required
           {...input('startsAt')}
         />
-        <Field label="End (Philippine time)" type="datetime-local" required {...input('endsAt')} />
+        <Field
+          label="End (Philippine time)"
+          type="datetime-local"
+          required
+          min={startsAt ? toManilaInput(new Date(startsAt.getTime() + 60_000)) : undefined}
+          aria-invalid={showDateError && Boolean(values.endsAt)}
+          aria-describedby={showDateError ? dateErrorId : undefined}
+          {...input('endsAt')}
+        />
+        {showDateError && (
+          <p id={dateErrorId} className="message error" role="status">
+            {dateError}
+          </p>
+        )}
         <Field label="Description">
           <textarea required maxLength={2000} {...input('description')} />
         </Field>
@@ -73,7 +89,7 @@ export default function EventForm({ initial, organizations, rooms, onSubmit, onC
         Saving returns this event to draft and resets room approval. Submit it again when ready.
       </p>
       <div className="form-actions">
-        <button disabled={busy}>{busy ? 'Saving…' : 'Save draft'}</button>
+        <button disabled={busy || Boolean(dateError)}>{busy ? 'Saving…' : 'Save draft'}</button>
         <button className="secondary" type="button" onClick={onCancel} disabled={busy}>
           Cancel
         </button>

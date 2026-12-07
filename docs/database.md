@@ -71,11 +71,14 @@ The bound is eight future bookings per room. This explicit small-project limit k
 
 | Viewer | Query |
 | --- | --- |
+| Student or officer | Organization directory where status == active; officers can also get their own assigned organization by ID even when inactive |
 | Student | events where status == approved |
 | Student | registrations / attendance where studentId == own UID |
 | Officer | events / reservations / registrations / attendance where organizationId == assigned organization |
 | Admin | All records |
 
-Students can directly retrieve their registered event details even if its status later changes, but cannot list arbitrary drafts. Signed-in users can browse room and organization details. Officers/admins can view room schedules to inspect availability. Only admins can approve bookings or events. No custom composite indexes are currently required because these list queries each use a single filter and sort in the client.
+Students can directly retrieve their registered event details even if its status later changes, but cannot list arbitrary drafts. Directory details show approved events filtered by organization. Its two equality filters use Firestore's single-field index merging. Events and other management records remain scoped to the officer's assigned organization; an unassigned officer sees no management records until assigned. Officers/admins can view room schedules to inspect availability. Only admins can approve bookings or events.
+
+The organization schema is a campus directory record: names, descriptions, and the existing adviser and president name fields are intended for authenticated campus readers. Firestore returns the entire readable record, including its existing reference metadata. Do not add confidential fields, adviser contact details, or private notes to this collection. User profiles, registrations, attendance and unpublished event records keep their separate access rules. Archiving an organization uses the existing inactive status and preserves the record ID; reactivation is a status update, not a new record or a separate eligibility flag.
 
 The eight-booking concurrency, direct-write forgery, role isolation, publication history, and full participation workflow are covered by emulator tests. Firebase Console administrators bypass client rules and should preserve these invariants when editing data manually.

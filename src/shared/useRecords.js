@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { readableError } from './errors';
+import { readableError, reportFirebaseError } from './errors';
 
 // Dependencies describe the selected scope; loaders must not depend on mutable UI input.
-export default function useRecords(loader, dependencies = []) {
+export default function useRecords(loader, dependencies = [], resource = 'records') {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -19,6 +19,7 @@ export default function useRecords(loader, dependencies = []) {
       })
       .catch((reason) => {
         if (active) {
+          reportFirebaseError(`Load ${resource}`, reason);
           setError(readableError(reason));
           setData([]);
         }

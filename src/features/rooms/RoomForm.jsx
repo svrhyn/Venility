@@ -36,7 +36,9 @@ export default function RoomForm({ initial, onSubmit, onCancel, busy }) {
         </Field>
       </div>
       <div className="form-actions">
-        <button disabled={busy}>{busy ? 'Saving…' : 'Save room'}</button>
+        <button disabled={busy}>
+          {busy ? 'Saving…' : initial.id ? 'Save changes' : 'Add room'}
+        </button>
         <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
           Cancel
         </button>

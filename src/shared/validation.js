@@ -1,6 +1,7 @@
 import { asDate } from './dateTime';
 
 const text = (value) => String(value ?? '').trim();
+export const isDashboardRole = (role) => ['student', 'officer', 'admin'].includes(role);
 export function required(value, label) {
   if (!text(value)) throw new Error(`${label} is required.`);
   if (text(value).length > 2000) throw new Error(`${label} must be at most 2,000 characters.`);
@@ -12,15 +13,23 @@ export function validateEvent(values) {
   required(values.description, 'Description');
   required(values.organizationId, 'Organization');
   required(values.roomId, 'Room');
-  const start = asDate(values.startsAt).getTime();
-  const end = asDate(values.endsAt).getTime();
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start)
-    throw new Error('The end time must be after the start time.');
+  const dateError = eventDateError(values.startsAt, values.endsAt);
+  if (dateError) throw new Error(dateError);
   if (
     !Number.isInteger(Number(values.expectedParticipants)) ||
     Number(values.expectedParticipants) <= 0
   )
     throw new Error('Expected participants must be a positive whole number.');
+}
+
+export function eventDateError(startsAt, endsAt) {
+  if (!startsAt || !endsAt) return 'Enter both a start and an end date and time.';
+  const start = asDate(startsAt).getTime();
+  const end = asDate(endsAt).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end))
+    return 'Enter valid start and end dates and times.';
+  if (end <= start) return 'The end date and time must be after the start.';
+  return '';
 }
 
 export function validateRoom(values) {

@@ -1,6 +1,5 @@
-import { useState } from 'react';
-import useRecords from '../shared/useRecords';
-import { readableError } from '../shared/errors';
+import { useRef, useState } from 'react';
+import { readableError, reportFirebaseError } from '../shared/errors';
 import ErrorMessage from './ErrorMessage';
 import LoadingMessage from './LoadingMessage';
 import Section from './Section';
@@ -10,61 +9,70 @@ import StatusBadge from './StatusBadge';
 export default function RecordManager({
   title,
   subtitle,
-  load,
-  dependencies,
+  recordLabel,
+  records,
   create,
   save,
   archive,
   remove,
   editable,
   canCreate = editable,
+  canEdit = () => editable,
+  assignedId,
+  Details,
   Form,
   columns,
 }) {
-  const records = useRecords(load, dependencies);
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
+  const [detailsId, setDetailsId] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  async function submit(values) {
+  const [message, setMessage] = useState('');
+  const pending = useRef(false);
+  const activeForm = editing && (editing.id ? canEdit(editing) : canCreate) ? editing : null;
+  const selected = records.data.find((record) => record.id === detailsId);
+  async function mutate(operation, success, action) {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError('');
+    setMessage('');
     try {
-      if (editing.id) await save(editing.id, values);
-      else await create(values);
+      await operation();
       setEditing(null);
-      records.reload();
+      setMessage(success);
+      records.reload?.();
     } catch (reason) {
+      reportFirebaseError(`${action} ${recordLabel}`, reason);
       setError(readableError(reason));
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }
-  async function archiveRecord(record) {
+  function openForm(record) {
+    if (busy || activeForm) return;
+    setError('');
+    setMessage('');
+    setDetailsId(null);
+    setEditing(record);
+  }
+  function submit(values) {
+    if (!activeForm) return;
+    return mutate(
+      () => (activeForm.id ? save(activeForm.id, values) : create(values)),
+      activeForm.id ? 'Changes saved.' : 'Record added.',
+      activeForm.id ? 'Update' : 'Create',
+    );
+  }
+  function archiveRecord(record) {
     if (!window.confirm(`Archive ${record.name}? Its history will be preserved.`)) return;
-    setBusy(true);
-    setError('');
-    try {
-      await archive(record.id);
-      records.reload();
-    } catch (reason) {
-      setError(readableError(reason));
-    } finally {
-      setBusy(false);
-    }
+    return mutate(() => archive(record.id), 'Record archived.', 'Archive');
   }
-  async function deleteRecord(record) {
+  function deleteRecord(record) {
     if (!window.confirm(`Permanently delete unused record “${record.name}”?`)) return;
-    setBusy(true);
-    setError('');
-    try {
-      await remove(record.id);
-      records.reload();
-    } catch (reason) {
-      setError(readableError(reason));
-    } finally {
-      setBusy(false);
-    }
+    return mutate(() => remove(record.id), 'Record deleted.', 'Delete');
   }
   const visible = records.data.filter((record) =>
     `${record.name} ${record.acronym || ''} ${record.building || ''}`
@@ -76,30 +84,42 @@ export default function RecordManager({
       title={title}
       subtitle={subtitle}
       action={
-        canCreate && (
-          <button
-            onClick={() => {
-              setError('');
-              setEditing({});
-            }}
-          >
-            Add {title === 'Rooms & facilities' ? 'room' : 'organization'}
+        canCreate &&
+        !activeForm && (
+          <button disabled={busy} onClick={() => openForm({})}>
+            Add {recordLabel}
           </button>
         )
       }
     >
-      <ErrorMessage>{error || records.error}</ErrorMessage>
-      {editing && (
+      <ErrorMessage>{error}</ErrorMessage>
+      <ErrorMessage>
+        {records.error && `Could not load ${title.toLowerCase()}. ${records.error}`}
+      </ErrorMessage>
+      {message && (
+        <p className="message success" role="status">
+          {message}
+        </p>
+      )}
+      {activeForm && (
         <div className="panel form-panel">
-          <h3>{editing.id ? 'Edit record' : 'Create record'}</h3>
+          <h3>
+            {activeForm.id ? 'Edit' : 'Add'} {recordLabel}
+          </h3>
           <Form
-            key={editing.id || 'new'}
-            initial={editing}
+            key={activeForm.id || 'new'}
+            initial={activeForm}
             busy={busy}
             onSubmit={submit}
-            onCancel={() => setEditing(null)}
+            onCancel={() => {
+              setEditing(null);
+              setError('');
+            }}
           />
         </div>
+      )}
+      {!activeForm && Details && selected && (
+        <Details key={selected.id} record={selected} onClose={() => setDetailsId(null)} />
       )}
       <label className="search">
         <span className="sr-only">Search {title}</span>
@@ -113,71 +133,84 @@ export default function RecordManager({
       {records.loading ? (
         <LoadingMessage />
       ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Name</th>
-                {columns.map((column) => (
-                  <th key={column.label}>{column.label}</th>
-                ))}
-                <th>Status</th>
-                {editable && <th>Actions</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((record) => (
-                <tr key={record.id}>
-                  <td>
-                    <strong>{record.name}</strong>
-                    {record.acronym && <small>{record.acronym}</small>}
-                  </td>
+        !records.error && (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
                   {columns.map((column) => (
-                    <td key={column.label}>{column.render(record)}</td>
+                    <th key={column.label}>{column.label}</th>
                   ))}
-                  <td>
-                    <StatusBadge status={record.status} />
-                  </td>
-                  {editable && (
-                    <td>
-                      <div className="row-actions">
-                        <button
-                          className="text-button"
-                          disabled={busy}
-                          onClick={() => {
-                            setError('');
-                            setEditing(record);
-                          }}
-                        >
-                          Edit
-                        </button>
-                        {archive && (
-                          <button
-                            className="text-button danger"
-                            disabled={busy}
-                            onClick={() => archiveRecord(record)}
-                          >
-                            Archive
-                          </button>
-                        )}
-                        {remove && record.used === false && (
-                          <button
-                            className="text-button danger"
-                            disabled={busy}
-                            onClick={() => deleteRecord(record)}
-                          >
-                            Delete
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  )}
+                  <th>Status</th>
+                  {(editable || Details) && <th>Actions</th>}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          {!visible.length && <p className="empty">No records found</p>}
-        </div>
+              </thead>
+              <tbody>
+                {visible.map((record) => (
+                  <tr key={record.id}>
+                    <td>
+                      <strong>{record.name}</strong>
+                      {record.acronym && <small>{record.acronym}</small>}
+                      {record.id === assignedId && <small>Your organization</small>}
+                    </td>
+                    {columns.map((column) => (
+                      <td key={column.label}>{column.render(record)}</td>
+                    ))}
+                    <td>
+                      <StatusBadge status={record.status} />
+                    </td>
+                    {(editable || Details) && (
+                      <td>
+                        <div className="row-actions">
+                          {Details && (
+                            <button
+                              type="button"
+                              className="text-button"
+                              disabled={busy || Boolean(activeForm)}
+                              aria-label={`View details for ${record.name}`}
+                              onClick={() => setDetailsId(record.id)}
+                            >
+                              View details
+                            </button>
+                          )}
+                          {canEdit(record) && (
+                            <button
+                              className="text-button"
+                              disabled={busy || Boolean(activeForm)}
+                              onClick={() => openForm(record)}
+                            >
+                              Edit
+                            </button>
+                          )}
+                          {canEdit(record) && archive && (
+                            <button
+                              className="text-button danger"
+                              disabled={busy || Boolean(activeForm)}
+                              onClick={() => archiveRecord(record)}
+                            >
+                              Archive
+                            </button>
+                          )}
+                          {canEdit(record) && remove && record.used === false && (
+                            <button
+                              className="text-button danger"
+                              disabled={busy || Boolean(activeForm)}
+                              onClick={() => deleteRecord(record)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!visible.length && <p className="empty">No records found</p>}
+          </div>
+        )
       )}
     </Section>
   );

@@ -1,13 +1,13 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { doc, writeBatch } from 'firebase/firestore';
 import { db } from '../../firebase/firebase';
 import { useAuth } from '../../auth/AuthProvider';
 import useRecords from '../../shared/useRecords';
-import { readableError } from '../../shared/errors';
+import { readableError, reportFirebaseError } from '../../shared/errors';
 import { asDate } from '../../shared/dateTime';
 import { listEvents, saveEvent, setEventStatus } from './eventService';
 import { listRooms } from '../rooms/roomService';
-import { listOrganizations } from '../organizations/organizationService';
+import useOrganizations from '../organizations/useOrganizations';
 import { listRegistrations, registerForEvent } from '../registrations/registrationService';
 import EventForm from './EventForm';
 import EventList from './EventList';
@@ -17,12 +17,17 @@ import ErrorMessage from '../../components/ErrorMessage';
 
 export default function EventSection() {
   const { profile } = useAuth();
-  const events = useRecords(() => listEvents(profile), [profile.role, profile.organizationId]);
-  const rooms = useRecords(listRooms);
-  const organizations = useRecords(() => listOrganizations(profile), [profile.organizationId]);
+  const events = useRecords(
+    () => listEvents(profile),
+    [profile.role, profile.organizationId],
+    'events',
+  );
+  const rooms = useRecords(listRooms, [], 'rooms');
+  const organizations = useOrganizations(profile);
   const registrations = useRecords(
     () => (profile.role === 'student' ? listRegistrations(profile) : []),
     [profile.id],
+    'registrations',
   );
   const [editing, setEditing] = useState(null);
   const [search, setSearch] = useState('');
@@ -30,8 +35,15 @@ export default function EventSection() {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
   const student = profile.role === 'student';
-  async function act(action, success) {
+  const locked = busy || Boolean(editing);
+  const manageableOrganizations = organizations.data.filter(
+    (organization) => profile.role === 'admin' || organization.id === profile.organizationId,
+  );
+  async function act(action, success, operation) {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError('');
     setMessage('');
@@ -41,10 +53,18 @@ export default function EventSection() {
       events.reload();
       registrations.reload();
     } catch (reason) {
+      reportFirebaseError(operation, reason);
       setError(readableError(reason));
     } finally {
+      pending.current = false;
       setBusy(false);
     }
+  }
+  function openForm(record) {
+    if (locked) return;
+    setError('');
+    setMessage('');
+    setEditing(record);
   }
   function transition(event, next) {
     let note = '';
@@ -56,16 +76,24 @@ export default function EventSection() {
       !window.confirm(`Cancel ${event.title} and release its room?`)
     )
       return;
-    act(() => setEventStatus(event.id, next, profile, note), `Event marked ${next}.`);
+    act(
+      () => setEventStatus(event.id, next, profile, note),
+      `Event marked ${next}.`,
+      'Change event status',
+    );
   }
   async function removeDraft(event) {
     if (!window.confirm(`Permanently delete draft “${event.title}”?`)) return;
-    await act(async () => {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'events', event.id));
-      batch.delete(doc(db, 'reservations', event.id));
-      await batch.commit();
-    }, 'Draft deleted.');
+    await act(
+      async () => {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'events', event.id));
+        batch.delete(doc(db, 'reservations', event.id));
+        await batch.commit();
+      },
+      'Draft deleted.',
+      'Delete event draft',
+    );
   }
   const visible = events.data
     .filter(
@@ -89,6 +117,7 @@ export default function EventSection() {
             act(
               () => registerForEvent(event.id, profile),
               'You’re registered. Find this event in My registrations.',
+              'Register for event',
             )
           }
         >
@@ -96,27 +125,32 @@ export default function EventSection() {
         </button>
       );
     }
+    if (profile.role === 'officer' && event.organizationId !== profile.organizationId) return null;
     const terminal = ['cancelled', 'completed'].includes(event.status);
     return (
       <>
         {!terminal && (
-          <button className="secondary" disabled={busy} onClick={() => setEditing(event)}>
+          <button
+            className="secondary"
+            disabled={locked || organizations.loading || rooms.loading}
+            onClick={() => openForm(event)}
+          >
             Edit
           </button>
         )}
         {['draft', 'rejected'].includes(event.status) && (
-          <button disabled={busy} onClick={() => transition(event, 'pending')}>
+          <button disabled={locked} onClick={() => transition(event, 'pending')}>
             Submit for approval
           </button>
         )}
         {profile.role === 'admin' && event.status === 'pending' && (
           <>
-            <button disabled={busy} onClick={() => transition(event, 'approved')}>
+            <button disabled={locked} onClick={() => transition(event, 'approved')}>
               Approve event
             </button>
             <button
               className="secondary danger"
-              disabled={busy}
+              disabled={locked}
               onClick={() => transition(event, 'rejected')}
             >
               Reject
@@ -124,21 +158,25 @@ export default function EventSection() {
           </>
         )}
         {event.status === 'approved' && asDate(event.endsAt) <= new Date() && (
-          <button disabled={busy} onClick={() => transition(event, 'completed')}>
+          <button disabled={locked} onClick={() => transition(event, 'completed')}>
             Mark completed
           </button>
         )}
         {!terminal && (
           <button
             className="text-button danger"
-            disabled={busy}
+            disabled={locked}
             onClick={() => transition(event, 'cancelled')}
           >
             Cancel event
           </button>
         )}
         {event.status === 'draft' && !event.everPublished && (
-          <button className="text-button danger" disabled={busy} onClick={() => removeDraft(event)}>
+          <button
+            className="text-button danger"
+            disabled={locked}
+            onClick={() => removeDraft(event)}
+          >
             Delete draft
           </button>
         )}
@@ -154,23 +192,29 @@ export default function EventSection() {
           : 'One room per event · All times are Philippine time'
       }
       action={
-        !student && (
+        !student &&
+        !editing && (
           <button
             disabled={
-              busy || !organizations.data.some((organization) => organization.status === 'active')
+              busy ||
+              rooms.loading ||
+              !manageableOrganizations.some((organization) => organization.status === 'active')
             }
-            onClick={() => {
-              setError('');
-              setEditing({});
-            }}
+            onClick={() => openForm({})}
           >
             Create event
           </button>
         )
       }
     >
+      <ErrorMessage>{error}</ErrorMessage>
+      <ErrorMessage>{events.error && `Could not load events. ${events.error}`}</ErrorMessage>
+      <ErrorMessage>{rooms.error && `Could not load rooms. ${rooms.error}`}</ErrorMessage>
       <ErrorMessage>
-        {error || events.error || rooms.error || organizations.error || registrations.error}
+        {organizations.error && `Could not load organizations. ${organizations.error}`}
+      </ErrorMessage>
+      <ErrorMessage>
+        {registrations.error && `Could not load registrations. ${registrations.error}`}
       </ErrorMessage>
       {message && (
         <p className="message success" role="status">
@@ -179,11 +223,11 @@ export default function EventSection() {
       )}
       {editing && (
         <div className="panel form-panel">
-          <h3>{editing.id ? 'Edit event' : 'Create an event'}</h3>
+          <h3>{editing.id ? 'Edit event' : 'Create event'}</h3>
           <EventForm
             key={editing.id || 'new'}
             initial={editing}
-            organizations={organizations.data.filter(
+            organizations={manageableOrganizations.filter(
               (organization) =>
                 organization.status === 'active' || organization.id === editing.organizationId,
             )}
@@ -191,12 +235,19 @@ export default function EventSection() {
               (room) => room.status === 'available' || room.id === editing.roomId,
             )}
             busy={busy}
-            onCancel={() => setEditing(null)}
+            onCancel={() => {
+              setEditing(null);
+              setError('');
+            }}
             onSubmit={(values) =>
-              act(async () => {
-                await saveEvent(editing.id, values, profile);
-                setEditing(null);
-              }, 'Draft saved. Submit it when ready.')
+              act(
+                async () => {
+                  await saveEvent(editing.id, values, profile);
+                  setEditing(null);
+                },
+                'Draft saved. Submit it when ready.',
+                'Save event draft',
+              )
             }
           />
         </div>
@@ -230,7 +281,7 @@ export default function EventSection() {
       </div>
       {events.loading ? (
         <LoadingMessage />
-      ) : visible.length ? (
+      ) : events.error ? null : visible.length ? (
         <EventList
           events={visible}
           rooms={rooms.data}
