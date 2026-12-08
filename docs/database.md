@@ -1,6 +1,6 @@
 # Firestore database design
 
-Seven business collections plus one internal booking guard collection. IDs connect documents; Firestore does not provide SQL foreign keys. Services and Security Rules enforce the relevant links.
+Seven business collections, a student-facing event history projection, and one internal booking guard collection. IDs connect documents; Firestore does not provide SQL foreign keys. Services and Security Rules enforce the relevant links.
 
 ## Business collections
 
@@ -10,6 +10,7 @@ Seven business collections plus one internal booking guard collection. IDs conne
 | organizations / generated ID | name, acronym, category, description, adviserName, presidentName, status, used, createdBy, createdAt |
 | rooms / generated ID | name, building, capacity, roomType, equipment (array), status, used, createdAt |
 | events / generated ID | title, description, organizationId, roomId, startsAt, endsAt, expectedParticipants, status, everPublished, createdBy, reviewedBy, reviewNote, createdAt, updatedAt |
+| eventHistory / event ID | title, description, startsAt, endsAt, venue, organizer, completedAt |
 | reservations / event ID | eventId, organizationId, roomId, startsAt, endsAt, status, requestedBy, reviewedBy, reviewNote, createdAt |
 | registrations / event ID + `_` + student UID | eventId, organizationId, studentId, studentName, status, registeredAt, cancelledAt |
 | attendance / registration ID | eventId, organizationId, studentId, status, recordedBy, recordedAt |
@@ -36,9 +37,13 @@ Use timestamps for schedules and audit fields, numbers for capacities, and actua
 - Event: draft → pending → approved or rejected. Draft/rejected proposals can be submitted. Editable events return to draft on any form save. Approved events can complete after their end time. Nonterminal events can cancel.
 - Reservation: pending → approved/rejected; event edits reset it to pending; event cancellation cancels it. A rejected reservation requires the officer to edit/re-save the proposal before submitting again.
 - Registration: registered → cancelled → registered, before the approved event starts. The same ID is reused, so duplicates are prevented.
-- Attendance: present/absent; missing means not recorded. Only a manager of the event's organization can record attendance for an active registration.
+- Attendance: present/absent; missing means not recorded. Only admins and officers of the event's organization can record attendance for an active registration. The service compares the stored status inside a transaction, and the rules reject same-status updates. The transaction uses the existing registration ID and can read a missing attendance document only within the manager's authorized scope.
 
 `everPublished` is false initially and becomes permanently true on first approval. A previously published event cannot be physically deleted even if edited back to draft. This preserves participant history. Only never-published drafts and their paired reservations can be deleted atomically.
+
+Marking an approved event completed writes its `eventHistory` summary in the same transaction. `completedAt` is the event's terminal `updatedAt`, not its scheduled end. The rules require a matching explicitly completed event and permit only its student-facing fields. Venue and organizer are name snapshots, so history remains usable if a room or organization is later archived. No review notes, reviewer IDs, reservations, or participant data are copied. There is no separate success status: if an event does not take place successfully, do not mark it completed.
+
+After releasing the updated app and rules, an administrator can open **Events → Publish past event history** if completed records predate the new collection. This fills only missing summaries using the original completion timestamps. It is safe to retry after a partial run. Existing events are not modified. Legacy name snapshots use the names available when the backfill runs. No index changes are required.
 
 Rooms and organizations start with `used: false`. Event creation marks its room and organization used in the same transaction; assigning an officer also marks their organization used. Officer-created organizations start used because they immediately have an assigned officer. Rules prohibit changing true back to false. Admins may permanently delete unused records; used records are archived to preserve references. A record remains used even if all its past drafts are deleted. This deliberately conservative policy avoids orphaned history without adding reference counters.
 
@@ -72,7 +77,7 @@ The bound is eight future bookings per room. This explicit small-project limit k
 | Viewer | Query |
 | --- | --- |
 | Student or officer | Organization directory where status == active; officers can also get their own assigned organization by ID even when inactive |
-| Student | events where status == approved |
+| Student | events where status == approved; campus-safe eventHistory summaries |
 | Student | registrations / attendance where studentId == own UID |
 | Officer | events / reservations / registrations / attendance where organizationId == assigned organization |
 | Admin | All records |

@@ -31,5 +31,5 @@ export default function useRecords(loader, dependencies = [], resource = 'record
       active = false;
     };
   }, [...dependencies, version]);
-  return { data, loading, error, reload };
+  return { data, setData, loading, error, reload };
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import useRecords from '../../shared/useRecords';
 import { listRegistrations, cancelRegistration } from '../registrations/registrationService';
@@ -12,28 +12,44 @@ import StatusBadge from '../../components/StatusBadge';
 
 export default function AttendanceSection() {
   const { profile } = useAuth();
-  const registrations = useRecords(() => listRegistrations(profile), [profile.organizationId]);
-  const events = useRecords(() => listEvents(profile), [profile.organizationId]);
-  const attendance = useRecords(() => listAttendance(profile), [profile.organizationId]);
+  const scope = [profile.id, profile.role, profile.organizationId];
+  const registrations = useRecords(() => listRegistrations(profile), scope, 'registrations');
+  const events = useRecords(() => listEvents(profile), scope, 'events');
+  const attendance = useRecords(() => listAttendance(profile), scope, 'attendance');
   const [selected, setSelected] = useState('all');
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const pending = useRef(false);
   async function act(operation, success) {
+    if (pending.current) return;
+    pending.current = true;
     setBusy(true);
     setError('');
     setMessage('');
     try {
       await operation();
-      registrations.reload();
-      attendance.reload();
       setMessage(success);
     } catch (reason) {
       setError(readableError(reason));
     } finally {
+      pending.current = false;
       setBusy(false);
     }
+  }
+
+  const attendanceById = new Map(attendance.data.map((entry) => [entry.id, entry.status]));
+  const attendanceLocked = busy || attendance.loading || Boolean(attendance.error);
+  function mark(record, status) {
+    if (attendanceLocked || attendanceById.get(record.id) === status) return;
+    act(async () => {
+      await recordAttendance(record, status, profile);
+      attendance.setData((entries) => [
+        ...entries.filter((entry) => entry.id !== record.id),
+        { id: record.id, status },
+      ]);
+    }, `Attendance recorded as ${status}.`);
   }
   return (
     <Section title="Participants & attendance" subtitle="View participants and record attendance">
@@ -67,6 +83,7 @@ export default function AttendanceSection() {
         </label>
         <button
           className="secondary"
+          disabled={busy || registrations.loading || attendance.loading}
           onClick={() => {
             registrations.reload();
             attendance.reload();
@@ -75,7 +92,7 @@ export default function AttendanceSection() {
           Refresh
         </button>
       </div>
-      {registrations.loading ? (
+      {registrations.loading || attendance.loading ? (
         <LoadingMessage />
       ) : (
         <div className="table-wrap">
@@ -86,7 +103,9 @@ export default function AttendanceSection() {
                 <th>Event</th>
                 <th>Registration</th>
                 <th>Attendance</th>
-                <th>Actions</th>
+                <th scope="col" className="attendance-actions">
+                  Actions
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -109,34 +128,26 @@ export default function AttendanceSection() {
                       <StatusBadge status={record.status} />
                     </td>
                     <td>
-                      <StatusBadge
-                        status={attendance.data.find((entry) => entry.id === record.id)?.status}
-                      />
+                      <StatusBadge status={attendanceById.get(record.id)} />
                     </td>
-                    <td>
+                    <td className="attendance-actions">
                       {record.status === 'registered' && (
                         <div className="row-actions">
                           <button
                             className="secondary"
-                            disabled={busy}
-                            onClick={() =>
-                              act(
-                                () => recordAttendance(record, 'present', profile),
-                                'Attendance recorded as present.',
-                              )
+                            disabled={
+                              attendanceLocked || attendanceById.get(record.id) === 'present'
                             }
+                            onClick={() => mark(record, 'present')}
                           >
                             Present
                           </button>
                           <button
                             className="secondary"
-                            disabled={busy}
-                            onClick={() =>
-                              act(
-                                () => recordAttendance(record, 'absent', profile),
-                                'Attendance recorded as absent.',
-                              )
+                            disabled={
+                              attendanceLocked || attendanceById.get(record.id) === 'absent'
                             }
+                            onClick={() => mark(record, 'absent')}
                           >
                             Absent
                           </button>
@@ -146,10 +157,10 @@ export default function AttendanceSection() {
                               disabled={busy}
                               onClick={() => {
                                 if (window.confirm('Cancel this registration?'))
-                                  act(
-                                    () => cancelRegistration(record.id),
-                                    'Registration cancelled.',
-                                  );
+                                  act(async () => {
+                                    await cancelRegistration(record.id);
+                                    registrations.reload();
+                                  }, 'Registration cancelled.');
                               }}
                             >
                               Cancel

@@ -97,7 +97,8 @@ service cloud.firestore {
       && get(/databases/$(database)/documents/organizations/$(d.organizationId)).data.status == 'active')
      || (onlyStatus && admin() && old.status == 'pending' && d.status == 'rejected' && bookingAfter(eventId).status == 'rejected' && d.reviewedBy == request.auth.uid)
      || (onlyStatus && d.status == 'cancelled' && old.status in ['draft','pending','approved','rejected'] && bookingAfter(eventId).status == 'cancelled')
-     || (onlyStatus && d.status == 'completed' && old.status == 'approved' && d.endsAt <= request.time);
+     || (onlyStatus && d.status == 'completed' && old.status == 'approved' && d.endsAt <= request.time
+       && getAfter(/databases/$(database)/documents/eventHistory/$(eventId)).data.completedAt == request.time);
    }
    allow read: if signedIn() && (admin() || officer(resource.data.organizationId) || resource.data.status == 'approved'
     || exists(/databases/$(database)/documents/registrations/$(eventId + '_' + request.auth.uid)));
@@ -116,6 +117,21 @@ service cloud.firestore {
     && getAfter(/databases/$(database)/documents/rooms/$(request.resource.data.roomId)).data.used == true;
    allow delete: if manager(resource.data.organizationId) && resource.data.status == 'draft' && !resource.data.everPublished
     && !existsAfter(/databases/$(database)/documents/reservations/$(eventId));
+  }
+  // Firestore cannot hide individual fields. Publish only student-facing completion details.
+  match /eventHistory/{eventId} {
+   function matchesCompletion(d) {
+    let e = eventAfter(eventId);
+    return (admin() || (officer(e.organizationId) && e.updatedAt == request.time))
+     && e.status == 'completed' && e.everPublished == true && e.endsAt <= request.time
+     && d.keys().hasOnly(['title','description','startsAt','endsAt','venue','organizer','completedAt'])
+     && d.title == e.title && d.description == e.description && d.startsAt == e.startsAt && d.endsAt == e.endsAt
+     && d.completedAt == e.updatedAt
+     && d.venue == get(/databases/$(database)/documents/rooms/$(e.roomId)).data.name
+     && d.organizer == get(/databases/$(database)/documents/organizations/$(e.organizationId)).data.name;
+   }
+   allow read: if directoryReader();
+   allow create: if signedIn() && matchesCompletion(request.resource.data);
   }
   match /reservations/{eventId} {
    function valid(d) {
@@ -209,7 +225,12 @@ service cloud.firestore {
      && d.status in ['present','absent'] && d.recordedBy == request.auth.uid && d.recordedAt == request.time;
    }
    allow read: if signedIn() && (admin() || resource.data.studentId == request.auth.uid || officer(resource.data.organizationId));
-   allow create, update: if signedIn() && manager(request.resource.data.organizationId) && valid(request.resource.data);
+   // An officer must be able to read a not-yet-created attendance record for their registration.
+   allow get: if signedIn() && resource == null
+    && officer(get(/databases/$(database)/documents/registrations/$(registrationId)).data.organizationId);
+   allow create: if signedIn() && manager(request.resource.data.organizationId) && valid(request.resource.data);
+   allow update: if signedIn() && manager(request.resource.data.organizationId) && valid(request.resource.data)
+    && request.resource.data.status != resource.data.status;
   }
  }
 }

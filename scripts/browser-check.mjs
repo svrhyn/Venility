@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { logsDirectory } from './logs.mjs';
 import { chromium, expect } from '@playwright/test';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, setDoc, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDocs, setDoc, updateDoc, Timestamp } from 'firebase/firestore';
+import { randomUUID } from 'node:crypto';
 
 function reportBrowserResult(message) {
   mkdirSync(logsDirectory, { recursive: true });
@@ -20,7 +21,7 @@ const environment = await initializeTestEnvironment({
   firestore: { host: '127.0.0.1', port: 8080, rules: readFileSync('firestore.rules', 'utf8') },
 });
 await environment.clearFirestore();
-const password = 'campus-demo-123';
+const password = `Demo-${randomUUID()}`;
 const users = {};
 for (const role of ['admin', 'officer', 'student']) {
   const email = `${role}-${Date.now()}@example.com`;
@@ -48,15 +49,27 @@ for (const role of ['admin', 'officer', 'student']) {
 mkdirSync('.screenshots', { recursive: true });
 const browser = await chromium.launch({ channel: 'msedge', headless: true });
 const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+context.setDefaultTimeout(15_000);
 // Even a misconfigured Vite server must not send these test actions to a live project.
-await context.route('**/*', (route) =>
-  ['127.0.0.1', 'localhost'].includes(new URL(route.request().url()).hostname)
-    ? route.continue()
-    : route.abort(),
-);
-const page = await context.newPage();
+const blockedExternalAssets = new Set();
+await context.route('**/*', (route) => {
+  const requestUrl = route.request().url();
+  const hostname = new URL(requestUrl).hostname;
+  if (['127.0.0.1', 'localhost'].includes(hostname)) return route.continue();
+  if (hostname === 'fonts.googleapis.com' || hostname === 'fonts.gstatic.com')
+    blockedExternalAssets.add(requestUrl);
+  return route.abort();
+});
 const errors = [];
-page.on('pageerror', (error) => errors.push(error.message));
+context.on('page', (target) => {
+  target.on('pageerror', (error) => errors.push(error.message));
+  target.on('console', (message) => {
+    const { url } = message.location();
+    if (message.type() === 'error' && !blockedExternalAssets.has(url))
+      errors.push(`${message.text()} (${url})`);
+  });
+});
+const page = await context.newPage();
 page.on('dialog', (dialog) => dialog.accept('Verified in local demo'));
 async function login(role, target = page) {
   await target.goto(`${baseURL}/login`);
@@ -76,6 +89,22 @@ const logout = async () => {
 try {
   await page.goto(`${baseURL}/login`);
   await page.screenshot({ path: '.screenshots/login-desktop.png', fullPage: true });
+  await page.getByRole('button', { name: 'Create an account', exact: true }).click();
+  const registrationPassword = page.getByLabel('Password', { exact: true });
+  await expect(registrationPassword).toHaveValue('');
+  await expect(registrationPassword).toHaveAttribute('type', 'password');
+  await page.getByLabel('Full name').fill('Browser Student');
+  await page.getByLabel('Email address').fill(`registration-${randomUUID()}@example.com`);
+  await registrationPassword.fill(password);
+  await page.getByRole('button', { name: 'Show password' }).focus();
+  await page.keyboard.press('Space');
+  await expect(registrationPassword).toHaveAttribute('type', 'text');
+  await page.keyboard.press('Enter');
+  await expect(registrationPassword).toHaveAttribute('type', 'password');
+  await expect(registrationPassword).toHaveValue(password);
+  await page.getByRole('button', { name: 'Create student account' }).click();
+  await expect(page.getByRole('heading', { name: 'Hello, Browser.' })).toBeVisible();
+  await logout();
   await login('officer');
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Hello, Officer.' })).toBeVisible();
@@ -203,6 +232,14 @@ try {
     page.getByRole('region', { name: 'Organization details' }).getByText(/React Campus Workshop/),
   ).toBeVisible();
   await section('Events');
+  await expect(
+    page
+      .getByRole('region', { name: 'Current Events' })
+      .getByText('React Campus Workshop', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('region', { name: 'Past Events' }).getByText('No past events found.'),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Register for event' }).click();
   await page.getByText(/You’re registered/).waitFor();
   await section('My registrations');
@@ -210,12 +247,60 @@ try {
   await logout();
   await login('officer');
   await section('Participants & attendance');
-  await page.getByRole('button', { name: 'Present', exact: true }).click();
+  const present = page.getByRole('button', { name: 'Present', exact: true });
+  const absent = page.getByRole('button', { name: 'Absent', exact: true });
+  await expect(page.getByRole('columnheader', { name: 'Actions' })).toHaveCSS(
+    'text-align',
+    'center',
+  );
+  await expect(present.locator('..')).toHaveCSS('justify-content', 'center');
+  await expect(present).toBeEnabled();
+  await expect(absent).toBeEnabled();
+  await present.click();
   await page.getByText('Attendance recorded as present.', { exact: true }).waitFor();
+  await expect(present).toBeDisabled();
+  await expect(absent).toBeEnabled();
+  await absent.click();
+  await expect(absent).toBeDisabled();
+  await expect(present).toBeEnabled();
+  await page.reload();
+  await section('Participants & attendance');
+  await expect(absent).toBeDisabled();
+  await present.click();
+  await expect(present).toBeDisabled();
+  await expect(absent).toBeEnabled();
   await logout();
   await login('student');
   await section('My registrations');
   await page.getByText('present', { exact: true }).waitFor();
+  await section('Events');
+  const studentHistory = page.getByRole('region', { name: 'Past Events' });
+  const officerTab = await context.newPage();
+  await login('officer', officerTab);
+  await section('Events', officerTab);
+  await environment.withSecurityRulesDisabled(async (local) => {
+    const events = await getDocs(collection(local.firestore(), 'events'));
+    const workshop = events.docs.find((record) => record.data().title === 'React Campus Workshop');
+    await updateDoc(workshop.ref, {
+      startsAt: Timestamp.fromMillis(Date.now() - 120_000),
+      endsAt: Timestamp.fromMillis(Date.now() - 60_000),
+    });
+  });
+  await officerTab.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await officerTab.getByRole('button', { name: 'Mark completed' }).click();
+  await expect(
+    studentHistory.getByRole('heading', { name: 'React Campus Workshop' }),
+  ).toBeVisible();
+  await expect(studentHistory.getByText('completed', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('region', { name: 'Current Events' }).getByText('React Campus Workshop'),
+  ).toHaveCount(0);
+  await page.reload();
+  await section('Events');
+  await expect(
+    studentHistory.getByRole('heading', { name: 'React Campus Workshop' }),
+  ).toBeVisible();
+  await officerTab.close();
   await section('Overview');
   await page.getByText('Upcoming events', { exact: true }).waitFor();
   await page.screenshot({ path: '.screenshots/student-desktop.png', fullPage: true });
@@ -244,7 +329,7 @@ try {
   ).toBe(true);
   if (errors.length) throw new Error(errors.join('\n'));
   reportBrowserResult(
-    'PASS: role sessions and refresh, protected routes, live organization reactivation and read-only access, room edit/cancel, event date validation and edit, booking approval, registration, attendance, and emulator password reset. No page errors or mobile overflow.',
+    'PASS: student signup and password visibility, role sessions and refresh, protected routes, organization and room workflows, event approval/registration/live completion history, centered attendance corrections and persistence, and emulator password reset. No page or console errors or mobile overflow.',
   );
 } catch (error) {
   await page.screenshot({ path: '.screenshots/failure.png', fullPage: true });

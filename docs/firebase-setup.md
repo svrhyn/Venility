@@ -2,6 +2,8 @@
 
 The original setup recorded that Venility Web was registered, Email/Password was enabled, and Firestore existed. Confirm those settings in the selected project before using the live app.
 
+Release the updated client and rules together: the completion action now writes a private event update and its campus-safe history summary atomically. After both are live, an administrator can use **Events → Publish past event history** if the button appears for older completed records. No index deployment is needed for this change.
+
 ## 1. Add your web app configuration
 
 In Firebase Console open **Settings → Project settings → General → Your apps → Venility Web**. Find the web SDK configuration.

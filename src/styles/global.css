@@ -174,6 +174,24 @@ input:disabled {
   background: #efede6;
   color: #6b675b;
 }
+.password-input {
+  position: relative;
+}
+.password-input input {
+  padding-inline-end: 3rem;
+}
+.password-input input::-ms-reveal {
+  display: none;
+}
+.password-input button.text-button {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 2px;
+  display: grid;
+  width: 44px;
+  place-items: center;
+  padding: 0;
+}
 textarea {
   resize: vertical;
   min-height: 100px;
@@ -732,6 +750,21 @@ td .field span {
   font-size: 0.875rem;
   padding: 0.5rem 0.75rem;
 }
+.attendance-actions {
+  text-align: center;
+}
+.attendance-actions .row-actions {
+  justify-content: center;
+}
+.attendance-actions .secondary {
+  min-width: 5.5rem;
+}
+.student-event-group + .student-event-group {
+  margin-top: 1.5rem;
+}
+.student-event-group > h2 {
+  margin-bottom: 0.75rem;
+}
 .badge {
   display: inline-block;
   font-size: 0.75rem;
@@ -744,6 +777,7 @@ td .field span {
   white-space: nowrap;
 }
 .badge-approved,
+.badge-ongoing,
 .badge-present,
 .badge-active,
 .badge-registered,

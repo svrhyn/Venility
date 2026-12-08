@@ -1,6 +1,6 @@
 // Runs only against demo-venility in the local Firestore emulator.
 import { readFileSync } from 'node:fs';
-import { beforeAll, beforeEach, afterAll, expect, it } from 'vitest';
+import { beforeAll, beforeEach, afterAll, expect, it, vi } from 'vitest';
 import {
   initializeTestEnvironment,
   assertFails,
@@ -23,8 +23,12 @@ import {
 import {
   approveBooking,
   changeEventStatus,
+  publishExistingEventHistory,
   saveEventRecord,
 } from '../../src/features/events/eventTransactions.js';
+import { recordAttendance } from '../../src/features/attendance/attendanceService.js';
+
+vi.mock('../../src/firebase/firebase.js', () => ({ db: null }));
 
 let environment;
 const time = (hour) =>
@@ -131,11 +135,15 @@ beforeEach(async () => {
 });
 afterAll(async () => environment?.cleanup());
 
-it('rejects self-promotion, profile reassignment, and cross-student reads', async () => {
+it('rejects self-promotion, profile reassignment, password fields, and cross-student reads', async () => {
   const db = dbFor('student');
   await assertFails(updateDoc(doc(db, 'users/student'), { role: 'admin' }));
   await assertFails(updateDoc(doc(db, 'users/student'), { organizationId: 'org' }));
   await assertFails(getDoc(doc(db, 'users/student2')));
+  await assertFails(updateDoc(doc(db, 'users/student'), { password: 'not-a-profile-field' }));
+  await assertFails(
+    updateDoc(doc(dbFor('admin'), 'users/student'), { password: 'not-a-profile-field' }),
+  );
   await assertSucceeds(updateDoc(doc(db, 'users/student'), { fullName: 'New Name' }));
 });
 
@@ -309,7 +317,30 @@ it('supports the full role workflow and rejects duplicate/forged participant rec
     recordedAt: serverTimestamp(),
   };
   await assertFails(setDoc(doc(dbFor('outsider'), 'attendance/eventA_student'), attendance));
-  await assertSucceeds(setDoc(doc(dbFor('officer'), 'attendance/eventA_student'), attendance));
+  await assertFails(
+    setDoc(doc(db, 'attendance/eventA_student'), { ...attendance, recordedBy: 'student' }),
+  );
+  const officer = dbFor('officer');
+  const attendanceRef = doc(officer, 'attendance/eventA_student');
+  const mark = (status) =>
+    recordAttendance({ ...registration, id: attendanceRef.id }, status, { id: 'officer' }, officer);
+  await assertSucceeds(Promise.all([mark('present'), mark('present')]));
+  const saved = (await getDoc(attendanceRef)).data();
+  expect(saved.status).toBe('present');
+  await assertFails(setDoc(attendanceRef, attendance));
+  await assertSucceeds(mark('present'));
+  expect((await getDoc(attendanceRef)).data().recordedAt).toEqual(saved.recordedAt);
+  await assertSucceeds(mark('absent'));
+  expect((await getDoc(doc(dbFor('student'), 'attendance/eventA_student'))).data().status).toBe(
+    'absent',
+  );
+  await assertSucceeds(mark('present'));
+  const records = await getDocs(
+    query(collection(officer, 'attendance'), where('organizationId', '==', 'org')),
+  );
+  expect(records.docs.map((entry) => [entry.id, entry.data().status])).toEqual([
+    [attendanceRef.id, 'present'],
+  ]);
   await assertSucceeds(
     getDocs(query(collection(db, 'registrations'), where('studentId', '==', 'student'))),
   );
@@ -319,6 +350,57 @@ it('supports the full role workflow and rejects duplicate/forged participant rec
     ),
   );
   await assertFails(getDocs(collection(db, 'registrations')));
+});
+
+it('publishes only safe summaries for approved events explicitly completed after their end', async () => {
+  const ended = Timestamp.fromMillis(Date.now() - 60_000);
+  const started = Timestamp.fromMillis(Date.now() - 120_000);
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    for (const [id, status] of [
+      ['ended', 'approved'],
+      ['legacy', 'completed'],
+      ['cancelled', 'cancelled'],
+    ]) {
+      const data = {
+        ...event(id, started, ended),
+        status,
+        everPublished: true,
+        reviewNote: 'Internal decision',
+      };
+      await setDoc(doc(db, 'events', id), data);
+      await setDoc(doc(db, 'reservations', id), { ...reservation(id, data), status: 'approved' });
+    }
+  });
+  const officer = dbFor('officer');
+  const student = dbFor('student');
+  await assertFails(
+    updateDoc(doc(officer, 'events/ended'), { status: 'completed', updatedAt: serverTimestamp() }),
+  );
+  await assertFails(changeEventStatus(dbFor('outsider'), 'ended', 'completed', 'outsider'));
+  await assertSucceeds(changeEventStatus(officer, 'ended', 'completed', 'officer'));
+  const completed = await assertSucceeds(getDoc(doc(student, 'eventHistory/ended')));
+  expect(completed.data()).toEqual({
+    title: 'ended',
+    description: 'Workshop',
+    startsAt: started,
+    endsAt: ended,
+    venue: 'Lab',
+    organizer: 'Computing',
+    completedAt: expect.any(Timestamp),
+  });
+  await assertFails(getDoc(doc(student, 'events/ended')));
+  await assertFails(getDoc(doc(student, 'reservations/ended')));
+  await assertFails(
+    getDoc(doc(environment.unauthenticatedContext().firestore(), 'eventHistory/ended')),
+  );
+  await assertFails(setDoc(doc(student, 'eventHistory/legacy'), completed.data()));
+  await assertFails(setDoc(doc(dbFor('admin'), 'eventHistory/cancelled'), completed.data()));
+  await assertFails(publishExistingEventHistory(officer, 'legacy'));
+  await assertSucceeds(publishExistingEventHistory(dbFor('admin'), 'legacy'));
+  await assertSucceeds(publishExistingEventHistory(dbFor('admin'), 'legacy'));
+  const history = await assertSucceeds(getDocs(collection(student, 'eventHistory')));
+  expect(history.docs.map((item) => item.id)).toEqual(['ended', 'legacy']);
 });
 
 it('creates a real draft with its reservation and supports role-safe event queries', async () => {

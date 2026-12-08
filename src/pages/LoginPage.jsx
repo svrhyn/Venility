@@ -7,6 +7,7 @@ import { readableError } from '../shared/errors';
 import { isDashboardRole } from '../shared/validation';
 import ErrorMessage from '../components/ErrorMessage';
 import Field from '../components/Field';
+import PasswordField from '../components/PasswordField';
 import LoadingMessage from '../components/LoadingMessage';
 import Brand from '../components/Brand';
 
@@ -43,7 +44,7 @@ export default function LoginPage() {
       } else if (registering) await registerStudent(values);
       else await signIn(values.email, values.password);
     } catch (reason) {
-      setError(readableError(reason));
+      setError(readableError(reason, 'Unable to continue. Please try again.'));
     } finally {
       pending.current = false;
       setBusy(false);
@@ -116,7 +117,8 @@ export default function LoginPage() {
                 <Field
                   label="Email address"
                   type="email"
-                  autoComplete="email"
+                  name="email"
+                  autoComplete={resetting ? 'email' : 'username'}
                   placeholder="you@example.com"
                   required
                   disabled={busy}
@@ -124,9 +126,9 @@ export default function LoginPage() {
                 />
               )}
               {!resetting && (
-                <Field
+                <PasswordField
+                  key={mode}
                   label="Password"
-                  type="password"
                   autoComplete={registering ? 'new-password' : 'current-password'}
                   placeholder="Enter your password"
                   required

@@ -35,13 +35,29 @@ it('shows invalid credential errors without leaving the login form', async () =>
 it('registers with a name and credentials without a public role selector', async () => {
   mocks.registerStudent.mockResolvedValue({ uid: 'new' });
   view();
+  const loginPassword = screen.getByLabelText('Password');
+  expect(loginPassword).toHaveAttribute('type', 'password');
+  expect(loginPassword).toHaveAttribute('autocomplete', 'current-password');
+  fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
+  expect(loginPassword).toHaveAttribute('type', 'text');
   fireEvent.click(screen.getByRole('button', { name: 'Create an account' }));
+  const registrationPassword = screen.getByLabelText('Password');
+  expect(registrationPassword).toHaveValue('');
+  expect(registrationPassword).toHaveAttribute('type', 'password');
+  expect(registrationPassword).toHaveAttribute('autocomplete', 'new-password');
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText('Full name'), { target: { value: 'Juan Cruz' } });
   fireEvent.change(screen.getByLabelText('Email address'), {
     target: { value: 'juan@example.com' },
   });
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret123' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Show password' }));
+  expect(registrationPassword).toHaveAttribute('type', 'text');
+  expect(registrationPassword).toHaveValue('secret123');
+  fireEvent.click(screen.getByRole('button', { name: 'Hide password' }));
+  expect(registrationPassword).toHaveAttribute('type', 'password');
+  expect(registrationPassword).toHaveValue('secret123');
+  expect(mocks.registerStudent).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Create student account' }));
   await waitFor(() =>
     expect(mocks.registerStudent).toHaveBeenCalledWith({
@@ -50,6 +66,18 @@ it('registers with a name and credentials without a public role selector', async
       password: 'secret123',
     }),
   );
+});
+
+it('does not display raw errors from an authentication operation', async () => {
+  mocks.signIn.mockRejectedValue(new Error('Unexpected provider diagnostics'));
+  view();
+  fireEvent.change(screen.getByLabelText('Email address'), {
+    target: { value: 'student@example.com' },
+  });
+  fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'secret123' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Unable to continue');
+  expect(screen.queryByText(/provider diagnostics/)).not.toBeInTheDocument();
 });
 
 it('sends a reset request once, gives a generic confirmation, and returns to login', async () => {

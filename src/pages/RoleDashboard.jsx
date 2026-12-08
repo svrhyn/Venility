@@ -2,6 +2,7 @@ import { useState } from 'react';
 import DashboardLayout from '../components/DashboardLayout';
 import OverviewSection from '../components/OverviewSection';
 import EventSection from '../features/events/EventSection';
+import StudentEventSection from '../features/events/StudentEventSection';
 import OrganizationSection from '../features/organizations/OrganizationSection';
 import RoomSection from '../features/rooms/RoomSection';
 import ReservationSection from '../features/reservations/ReservationSection';
@@ -27,7 +28,7 @@ export default function RoleDashboard({ role }) {
         ];
   const content = {
     Overview: <OverviewSection onSelect={setSelected} />,
-    Events: <EventSection />,
+    Events: role === 'student' ? <StudentEventSection /> : <EventSection />,
     Organizations: <OrganizationSection />,
     'Rooms & facilities': <RoomSection />,
     Reservations: <ReservationSection />,

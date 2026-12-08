@@ -15,6 +15,34 @@ function requireRecord(snapshot, label) {
   return snapshot.data();
 }
 
+async function eventHistoryDetails(database, transaction, event, completedAt) {
+  const room = requireRecord(await transaction.get(doc(database, 'rooms', event.roomId)), 'Room');
+  const organization = requireRecord(
+    await transaction.get(doc(database, 'organizations', event.organizationId)),
+    'Organization',
+  );
+  return {
+    title: event.title,
+    description: event.description,
+    startsAt: event.startsAt,
+    endsAt: event.endsAt,
+    venue: room.name,
+    organizer: organization.name,
+    completedAt,
+  };
+}
+
+export function publishExistingEventHistory(database, eventId) {
+  return runTransaction(database, async (transaction) => {
+    const historyRef = doc(database, 'eventHistory', eventId);
+    if ((await transaction.get(historyRef)).exists()) return;
+    const event = requireRecord(await transaction.get(doc(database, 'events', eventId)), 'Event');
+    if (event.status !== 'completed' || !event.everPublished) return;
+    const details = await eventHistoryDetails(database, transaction, event, event.updatedAt);
+    transaction.set(historyRef, details);
+  });
+}
+
 export async function approveBooking(database, eventId, adminId, note) {
   const booking = requireRecord(
     await getDoc(doc(database, 'reservations', eventId)),
@@ -198,6 +226,13 @@ export async function changeEventStatus(database, eventId, status, actorId, note
       if (asDate(event.startsAt) <= new Date())
         throw new Error('The event must start in the future.');
     }
+    const updatedAt = serverTimestamp();
+    if (status === 'completed') {
+      if (event.status !== 'approved' || asDate(event.endsAt) > new Date())
+        throw new Error('Only an approved event that has ended can be marked completed.');
+      const details = await eventHistoryDetails(database, transaction, event, updatedAt);
+      transaction.set(doc(database, 'eventHistory', eventId), details);
+    }
     const removingBooking = ['cancelled', 'rejected'].includes(status);
     let scheduleRef;
     let schedule;
@@ -226,7 +261,7 @@ export async function changeEventStatus(database, eventId, status, actorId, note
       transaction.update(reservationRef, { status: 'pending', reviewedBy: null, reviewNote: '' });
     transaction.update(eventRef, {
       status,
-      updatedAt: serverTimestamp(),
+      updatedAt,
       ...(status === 'approved' ? { everPublished: true } : {}),
       ...(status === 'approved' || status === 'rejected'
         ? { reviewedBy: actorId, reviewNote: note.trim() }

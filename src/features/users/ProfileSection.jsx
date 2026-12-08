@@ -4,6 +4,7 @@ import { changeCredentials } from '../../auth/authService';
 import { saveProfile } from './userService';
 import Section from '../../components/Section';
 import Field from '../../components/Field';
+import PasswordField from '../../components/PasswordField';
 import ErrorMessage from '../../components/ErrorMessage';
 import { readableError, reportFirebaseError } from '../../shared/errors';
 
@@ -11,6 +12,7 @@ export default function ProfileSection() {
   const { user, profile } = useAuth();
   const [fullName, setFullName] = useState(profile.fullName);
   const [password, setPassword] = useState('');
+  const [passwordVersion, setPasswordVersion] = useState(0);
   const [email, setEmail] = useState(user.email);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -34,6 +36,7 @@ export default function ProfileSection() {
         operation = 'Change password';
         await changeCredentials({ password });
         setPassword('');
+        setPasswordVersion((version) => version + 1);
         completed.push('Password changed.');
       }
       if (email.trim() !== user.email) {
@@ -47,7 +50,7 @@ export default function ProfileSection() {
       if (!completed.length) completed.push('No changes to save.');
     } catch (reason) {
       reportFirebaseError(operation, reason);
-      setError(`${operation} failed. ${readableError(reason)}`);
+      setError(`${operation} failed. ${readableError(reason, 'Please try again.')}`);
     } finally {
       setMessage(completed.join(' '));
       pending.current = false;
@@ -81,10 +84,11 @@ export default function ProfileSection() {
           Email changes require verification. Role: <strong>{profile.role}</strong>. Role and
           organization assignments are managed by an administrator.
         </p>
-        <Field
+        <PasswordField
+          key={passwordVersion}
           label="New password (optional)"
-          type="password"
           autoComplete="new-password"
+          disabled={busy}
           minLength={6}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
