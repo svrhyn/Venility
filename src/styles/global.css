@@ -765,6 +765,31 @@ td .field span {
 .event-group > h2 {
   margin-bottom: 0.75rem;
 }
+.edit-dialog {
+  width: min(44rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+}
+.edit-dialog::backdrop {
+  background: rgb(48 47 41 / 55%);
+}
+.edit-fields {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.booking-slots li + li {
+  margin-top: 0.5rem;
+}
+.booking-conflict p:last-child {
+  margin-bottom: 0;
+}
+body:has(dialog[open]) {
+  overflow: hidden;
+}
 .badge {
   display: inline-block;
   font-size: 0.75rem;

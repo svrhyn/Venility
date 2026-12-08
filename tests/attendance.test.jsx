@@ -1,8 +1,8 @@
 import { expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import AttendanceSection from '../src/features/attendance/AttendanceSection';
 
-const mocks = vi.hoisted(() => ({ recordAttendance: vi.fn() }));
+const mocks = vi.hoisted(() => ({ recordAttendance: vi.fn(), watchEvents: vi.fn() }));
 vi.mock('../src/auth/AuthProvider', () => ({
   useAuth: () => ({ profile: { id: 'officer', role: 'officer', organizationId: 'org' } }),
 }));
@@ -11,7 +11,7 @@ vi.mock('../src/features/attendance/attendanceService', () => ({
   listAttendance: async () => [],
 }));
 vi.mock('../src/features/events/eventService', () => ({
-  listEvents: async () => [{ id: 'event', title: 'Workshop' }],
+  watchManagedEvents: mocks.watchEvents,
 }));
 vi.mock('../src/features/registrations/registrationService', () => ({
   listRegistrations: async () => [
@@ -21,6 +21,10 @@ vi.mock('../src/features/registrations/registrationService', () => ({
 }));
 
 it('locks pending actions, saves one status per row, and retains it on failure', async () => {
+  mocks.watchEvents.mockImplementation((_scope, receive) => {
+    receive([{ id: 'event', title: 'Workshop', status: 'approved' }]);
+    return () => {};
+  });
   let finish;
   mocks.recordAttendance
     .mockImplementationOnce(
@@ -59,4 +63,54 @@ it('locks pending actions, saves one status per row, and retains it on failure',
   expect(present).toBeEnabled();
   expect(absent).toBeDisabled();
   expect(second.getByText('not recorded')).toBeInTheDocument();
+});
+
+it('sorts eligible event options and keeps a selected event when it completes', async () => {
+  let receive;
+  mocks.watchEvents.mockImplementation((_scope, callback) => {
+    receive = callback;
+    return () => {};
+  });
+  render(<AttendanceSection />);
+  const date = (minutes) => new Date(Date.now() + minutes * 60_000);
+  const event = (id, status, start, end, updated) => ({
+    id,
+    title: id,
+    status,
+    startsAt: date(start),
+    endsAt: date(end),
+    updatedAt: date(updated),
+  });
+  const events = [
+    event('far', 'approved', 45, 75, -1),
+    event('running', 'approved', -10, 10, -1),
+    event('near', 'approved', 20, 35, -1),
+    event('past', 'completed', -60, -35, -25),
+    event('cancelled', 'cancelled', -35, -25, -21),
+    event('pending', 'pending', 5, 6, -21),
+  ];
+  await act(async () => receive(events));
+  const dropdown = screen.getByRole('combobox', { name: 'Event' });
+  const groups = () =>
+    [...dropdown.querySelectorAll('optgroup')].map((group) => [
+      group.label,
+      [...group.children].map((option) => option.value),
+    ]);
+  expect(groups()).toEqual([
+    ['Approved Events', ['running', 'near', 'far']],
+    ['Completed Events', ['past']],
+  ]);
+  fireEvent.change(dropdown, { target: { value: 'running' } });
+  await act(async () =>
+    receive(
+      events.map((item) =>
+        item.id === 'running' ? { ...item, status: 'completed', updatedAt: date(0) } : item,
+      ),
+    ),
+  );
+  expect(dropdown).toHaveValue('running');
+  expect(groups()).toEqual([
+    ['Approved Events', ['near', 'far']],
+    ['Completed Events', ['running', 'past']],
+  ]);
 });

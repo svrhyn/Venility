@@ -124,6 +124,9 @@ try {
   await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   await login('admin');
   await login('student', directoryTab);
+  await expect(
+    directoryTab.getByRole('navigation').getByRole('button', { name: 'Rooms & facilities' }),
+  ).toHaveCount(0);
   await section('Organizations', directoryTab);
   const directory = directoryTab.getByRole('table');
   await expect(directory.getByText('Campus Computing Society')).toBeVisible();
@@ -140,7 +143,7 @@ try {
   await expect(artsRow.getByText('inactive', { exact: true })).toBeVisible();
   await expect(directory.getByText('Campus Arts League')).toHaveCount(0);
   await artsRow.getByRole('button', { name: 'Edit', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Edit organization' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Edit Campus Arts League' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add organization', exact: true })).toHaveCount(0);
   await page.getByLabel('Status', { exact: true }).selectOption('active');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
@@ -161,13 +164,21 @@ try {
   await page.getByRole('button', { name: 'Add room', exact: true }).click();
   await page.getByText('Innovation Laboratory', { exact: true }).waitFor();
   const roomRow = page.getByRole('row', { name: /Innovation Laboratory/ });
+  await expect(page.getByRole('button', { name: 'Archive', exact: true })).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
   await roomRow.getByRole('button', { name: 'Edit', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Edit room' })).toBeVisible();
+  const roomEditor = page.getByRole('dialog', { name: 'Edit Innovation Laboratory' });
+  await expect(roomEditor).toBeVisible();
+  await expect(roomEditor.getByLabel('Room name')).toBeFocused();
+  const bounds = await roomEditor.boundingBox();
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(390);
   await expect(page.getByRole('button', { name: 'Add room', exact: true })).toHaveCount(0);
   await page.getByLabel('Capacity', { exact: true }).fill('2');
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await expect(roomEditor).not.toBeVisible();
   await expect(page.getByRole('button', { name: 'Add room', exact: true })).toBeVisible();
   await expect(roomRow.getByText('40 people')).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await roomRow.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByLabel('Equipment (separated by commas)').fill('Projector');
   await page.getByRole('button', { name: 'Save changes', exact: true }).click();
@@ -204,23 +215,46 @@ try {
     .fill('Build your first component and meet your campus community.');
   await page.getByRole('button', { name: 'Save draft' }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const eventEditor = page.getByRole('dialog', { name: 'Edit React Campus Workshop' });
+  await expect(eventEditor).toBeVisible();
   await expect(page.getByRole('button', { name: 'Create event', exact: true })).toHaveCount(0);
   await page.getByLabel('Start (Philippine time)', { exact: true }).fill('2030-06-01T12:00');
-  await expect(page.getByRole('button', { name: 'Save draft' })).toBeDisabled();
+  await expect(eventEditor.getByRole('button', { name: 'Save changes' })).toBeDisabled();
   await page.getByLabel('End (Philippine time)', { exact: true }).fill('2030-06-02T01:00');
-  await page.getByRole('button', { name: 'Save draft' }).click();
+  await eventEditor.getByRole('button', { name: 'Save changes' }).click();
   await page.getByRole('button', { name: 'Submit for approval' }).click();
   await page.getByText('Event marked pending.', { exact: true }).waitFor();
   await page.getByRole('heading', { name: 'React Campus Workshop', exact: true }).waitFor();
   await page.screenshot({ path: '.screenshots/officer-desktop.png', fullPage: true });
   await logout();
   await login('admin');
-  await section('Reservations');
-  await page.getByRole('button', { name: 'Approve', exact: true }).click();
-  await page.getByText('Reservation approved.', { exact: true }).waitFor();
   await section('Events');
+  await page.getByRole('button', { name: 'Reject', exact: true }).click();
+  await expect(page.getByText('Event marked rejected.')).toBeVisible();
+  await logout();
+  await login('officer');
+  await section('Events');
+  await expect(page.getByText(/Last rejection:\s*Verified in local demo/)).toBeVisible();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(eventEditor.getByLabel('Event title')).toHaveValue('React Campus Workshop');
+  await eventEditor.getByLabel('Expected participants').fill('99');
+  await eventEditor.getByRole('button', { name: 'Save changes' }).click();
+  await expect(eventEditor.getByRole('alert')).toContainText('enough capacity');
+  await expect(eventEditor.getByLabel('Expected participants')).toHaveValue('99');
+  await eventEditor.getByLabel('Expected participants').fill('30');
+  await eventEditor.getByRole('button', { name: 'Save changes' }).click();
+  await expect(eventEditor).not.toBeVisible();
+  await page.getByRole('button', { name: 'Resubmit for approval' }).click();
+  await expect(page.getByText('Event marked pending.')).toBeVisible();
+  await logout();
+  await login('admin');
+  await section('Reservations');
   await page.getByRole('button', { name: 'Approve event', exact: true }).click();
-  await page.getByText('Event marked approved.', { exact: true }).waitFor();
+  await page.getByText('Event approved and room confirmed.', { exact: true }).waitFor();
+  await section('Events');
+  await expect(
+    page.getByRole('region', { name: 'Current Events' }).getByText('approved', { exact: true }),
+  ).toBeVisible();
   await section('Overview');
   await page.getByText('Upcoming events', { exact: true }).waitFor();
   await page.screenshot({ path: '.screenshots/admin-desktop.png', fullPage: true });
@@ -246,7 +280,58 @@ try {
   await page.getByText('React Campus Workshop', { exact: true }).waitFor();
   await logout();
   await login('officer');
+  await section('Rooms & facilities');
+  await expect(page.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'View details for Innovation Laboratory' }).click();
+  const roomDetails = page.getByRole('region', { name: 'Room details' });
+  await expect(roomDetails.getByText(/Current availability:\s*Available/)).toBeVisible();
+  await roomDetails.getByLabel('Proposed start (Philippine time)').fill('2030-06-01T23:00');
+  await roomDetails.getByLabel('Proposed end (Philippine time)').fill('2030-06-02T02:00');
+  await expect(roomDetails.getByRole('status')).toHaveText('Unavailable — conflicting reservation');
+  await expect(
+    roomDetails.getByText('React Campus Workshop', { exact: true }).first(),
+  ).toBeVisible();
+  await roomDetails.getByLabel('Proposed start (Philippine time)').fill('2030-06-02T01:00');
+  await expect(roomDetails.getByRole('status')).toHaveText('Available');
+  await section('Events');
+  await page.getByRole('button', { name: 'Create event', exact: true }).click();
+  await page.getByLabel('Event title').fill('Conflicting proposal');
+  await page.getByLabel('Description').fill('Conflicting event draft for smoke testing.');
+  await page
+    .getByLabel('Room / venue')
+    .selectOption({ label: 'Innovation Laboratory · 40 people' });
+  await page.getByLabel('Expected participants').fill('12');
+  await page.getByLabel('Start (Philippine time)').fill('2030-06-01T23:00');
+  await page.getByLabel('End (Philippine time)').fill('2030-06-02T02:00');
+  await expect(
+    page.getByText('Innovation Laboratory is unavailable during the selected schedule.'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Save draft' }).click();
+  await page.getByRole('button', { name: 'Submit for approval' }).click();
+  await expect(page.getByText('Event marked pending.')).toBeVisible();
+  const adminTab = await context.newPage();
+  await login('admin', adminTab);
+  await section('Events', adminTab);
+  await adminTab
+    .getByRole('article')
+    .filter({ hasText: 'Conflicting proposal' })
+    .getByRole('button', { name: 'Approve event' })
+    .click();
+  await expect(adminTab.getByRole('alert')).toContainText('React Campus Workshop');
+  await expect(
+    adminTab
+      .getByRole('article')
+      .filter({ hasText: 'Conflicting proposal' })
+      .getByText('pending', { exact: true }),
+  ).toBeVisible();
+  await adminTab.close();
   await section('Participants & attendance');
+  await expect(
+    page
+      .locator('optgroup[label="Approved Events"]')
+      .getByRole('option', { name: 'React Campus Workshop' }),
+  ).toHaveCount(1);
+  await expect(page.getByRole('option', { name: 'Conflicting proposal' })).toHaveCount(0);
   const present = page.getByRole('button', { name: 'Present', exact: true });
   const absent = page.getByRole('button', { name: 'Absent', exact: true });
   await expect(page.getByRole('columnheader', { name: 'Actions' })).toHaveCSS(
@@ -304,6 +389,7 @@ try {
   await expect(officerCurrent.getByRole('heading', { level: 3 })).toHaveText([
     secondTitle,
     'React Campus Workshop',
+    'Conflicting proposal',
   ]);
   await expect(studentCurrent.getByRole('heading', { name: secondTitle })).toBeVisible();
   await officerCurrent
@@ -348,6 +434,13 @@ try {
     officerCompleted.getByRole('heading', { name: 'React Campus Workshop' }),
   ).toBeVisible();
   await expect(officerCancelled.getByRole('heading', { name: secondTitle })).toBeVisible();
+  await section('Participants & attendance', officerTab);
+  await expect(
+    officerTab
+      .locator('optgroup[label="Completed Events"]')
+      .getByRole('option', { name: 'React Campus Workshop' }),
+  ).toHaveCount(1);
+  await expect(officerTab.getByRole('option', { name: secondTitle })).toHaveCount(0);
   await officerTab.close();
   await section('Overview');
   await page.getByText('Upcoming events', { exact: true }).waitFor();
@@ -377,7 +470,7 @@ try {
   ).toBe(true);
   if (errors.length) throw new Error(errors.join('\n'));
   reportBrowserResult(
-    'PASS: student signup and password visibility, role sessions and refresh, protected routes, organization and room workflows, event approval/registration/live sorting and role-scoped completion/cancellation, centered attendance corrections and persistence, and emulator password reset. No page or console errors or mobile overflow.',
+    'PASS: authentication and role access; organization, room, and event edit dialogs; room archive removal and availability; rejection/revision/resubmission; atomic approval and conflict feedback; student history; attendance optgroups and corrections; and emulator password reset. No page or console errors or mobile overflow.',
   );
 } catch (error) {
   await page.screenshot({ path: '.screenshots/failure.png', fullPage: true });

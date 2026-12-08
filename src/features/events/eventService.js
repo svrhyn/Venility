@@ -5,6 +5,7 @@ import {
   listRecords,
   managedRecordsQuery,
   recordsFrom,
+  watchRecords,
 } from '../../shared/firestore';
 import {
   saveEventRecord,
@@ -29,22 +30,8 @@ export const setEventStatus = (id, status, profile, note = '') =>
 
 export const publishEventHistory = (id) => publishExistingEventHistory(db, id);
 
-export function watchManagedEvents(profile, receive, fail) {
-  const source = managedRecordsQuery('events', profile);
-  if (!source) {
-    receive([]);
-    return () => {};
-  }
-  return onSnapshot(
-    source,
-    { includeMetadataChanges: true },
-    (snapshot) => {
-      // Wait for the server's status and updatedAt before moving a card.
-      if (!snapshot.metadata.hasPendingWrites) receive(recordsFrom(snapshot));
-    },
-    fail,
-  );
-}
+export const watchManagedEvents = (profile, receive, fail) =>
+  watchRecords(managedRecordsQuery('events', profile), receive, fail);
 
 export const watchApprovedEvents = (receive, fail) =>
   onSnapshot(

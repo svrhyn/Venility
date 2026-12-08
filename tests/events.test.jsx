@@ -15,7 +15,22 @@ vi.mock('../src/features/events/eventService', () => ({
     return () => {};
   },
 }));
-vi.mock('../src/features/rooms/roomService', () => ({ listRooms: async () => [] }));
+vi.mock('../src/features/rooms/roomService', () => ({
+  watchRooms: (receive) => {
+    receive([]);
+    return () => {};
+  },
+}));
+vi.mock('../src/features/reservations/reservationService', () => ({
+  watchManagedReservations: (_profile, receive) => {
+    receive([]);
+    return () => {};
+  },
+  watchSchedules: (receive) => {
+    receive([]);
+    return () => {};
+  },
+}));
 vi.mock('../src/features/organizations/useOrganizations', () => ({
   default: () => ({ data: [] }),
 }));

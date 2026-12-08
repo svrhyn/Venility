@@ -28,10 +28,10 @@ export default function RoomForm({ initial, onSubmit, onCancel, busy }) {
         <Field label="Capacity" type="number" min="1" step="1" required {...input('capacity')} />
         <Field label="Room type" maxLength={100} {...input('roomType')} />
         <Field label="Equipment (separated by commas)" maxLength={500} {...input('equipment')} />
-        <Field label="Status">
+        <Field label="Operational status">
           <select {...input('status')}>
             <option value="available">Available</option>
-            <option value="unavailable">Unavailable</option>
+            <option value="unavailable">Unavailable (operational restriction)</option>
           </select>
         </Field>
       </div>

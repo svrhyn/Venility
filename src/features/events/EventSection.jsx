@@ -2,25 +2,29 @@ import { useCallback, useRef, useState } from 'react';
 import { doc, writeBatch } from 'firebase/firestore';
 import { db } from '../../firebase/firebase';
 import { useAuth } from '../../auth/AuthProvider';
-import useRecords from '../../shared/useRecords';
+import useLiveRecords from '../../shared/useLiveRecords';
+import useScheduleClock from '../../shared/useScheduleClock';
 import { readableError, reportFirebaseError } from '../../shared/errors';
 import { asDate } from '../../shared/dateTime';
 import {
   publishEventHistory,
   saveEvent,
   setEventStatus,
+  watchApprovedEvents,
   watchEventHistory,
   watchManagedEvents,
 } from './eventService';
-import useEventFeed from './useEventFeed';
-import useEventClock from './useEventClock';
-import { listRooms } from '../rooms/roomService';
+import { watchRooms } from '../rooms/roomService';
+import { watchManagedReservations, watchSchedules } from '../reservations/reservationService';
+import { BookingConflict } from '../reservations/BookingSlots';
+import { BookingConflictError } from '../reservations/bookingPolicy';
 import useOrganizations from '../organizations/useOrganizations';
 import EventForm from './EventForm';
 import EventGroup from './EventGroup';
 import Section from '../../components/Section';
 import LoadingMessage from '../../components/LoadingMessage';
 import ErrorMessage from '../../components/ErrorMessage';
+import EditDialog from '../../components/EditDialog';
 
 function noEventHistory(receive) {
   receive([]);
@@ -61,18 +65,28 @@ export default function EventSection() {
     (receive, fail) => watchManagedEvents({ role, organizationId }, receive, fail),
     [role, organizationId],
   );
-  const events = useEventFeed(watchEvents);
-  const now = useEventClock(events.data);
-  const rooms = useRecords(listRooms, [], 'rooms');
+  const watchReservations = useCallback(
+    (receive, fail) => watchManagedReservations({ role, organizationId }, receive, fail),
+    [role, organizationId],
+  );
+  const events = useLiveRecords(watchEvents);
+  const reservations = useLiveRecords(watchReservations);
+  const approved = useLiveRecords(admin ? noEventHistory : watchApprovedEvents);
+  const schedules = useLiveRecords(watchSchedules);
+  const visibleBookingEvents = [...events.data, ...approved.data];
+  const now = useScheduleClock(events.data);
+  const rooms = useLiveRecords(watchRooms);
   const organizations = useOrganizations(profile);
-  const history = useEventFeed(admin ? watchEventHistory : noEventHistory);
+  const history = useLiveRecords(admin ? watchEventHistory : noEventHistory);
   const [editing, setEditing] = useState(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [bookingFeedback, setBookingFeedback] = useState(null);
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
+  const editOpener = useRef(null);
   const publishedIds = new Set(history.data.map((event) => event.id));
   const unpublishedHistory =
     admin && !history.loading && !history.error
@@ -91,27 +105,34 @@ export default function EventSection() {
     setBusy(true);
     setError('');
     setMessage('');
+    setBookingFeedback(null);
     try {
-      await action();
+      const warning = await action();
+      if (warning) setBookingFeedback({ ...warning, warning: true });
       setMessage(success);
     } catch (reason) {
-      reportFirebaseError(operation, reason);
-      setError(readableError(reason));
+      if (reason instanceof BookingConflictError) setBookingFeedback(reason);
+      else {
+        reportFirebaseError(operation, reason);
+        setError(readableError(reason));
+      }
     } finally {
       pending.current = false;
       setBusy(false);
     }
   }
-  function openForm(record) {
+  function openForm(record, opener) {
     if (locked) return;
     setError('');
     setMessage('');
+    setBookingFeedback(null);
+    editOpener.current = opener;
     setEditing(record);
   }
   function transition(event, next) {
     let note = '';
-    if (['approved', 'rejected'].includes(next)) {
-      note = window.prompt(`Review note for ${event.title} (optional):`, '');
+    if (next === 'rejected') {
+      note = window.prompt(`Why are you rejecting ${event.title}?`, '');
       if (note === null) return;
     } else if (
       next === 'cancelled' &&
@@ -138,11 +159,21 @@ export default function EventSection() {
     );
   }
   const term = search.trim().toLowerCase();
-  const visible = events.data.filter(
-    (event) =>
-      `${event.title} ${event.description || ''}`.toLowerCase().includes(term) &&
-      (status === 'all' || event.status === status),
-  );
+  const bookings = new Map(reservations.data.map((record) => [record.id, record]));
+  const visible = events.data
+    .filter(
+      (event) =>
+        `${event.title} ${event.description || ''}`.toLowerCase().includes(term) &&
+        (status === 'all' || event.status === status),
+    )
+    .map((event) => {
+      const booking = bookings.get(event.id);
+      const legacyReason = event.status === 'rejected' ? event.reviewNote : booking?.reviewNote;
+      const rejections =
+        booking?.rejections ||
+        (booking?.status === 'rejected' && legacyReason ? [{ reason: legacyReason }] : []);
+      return { ...event, rejections };
+    });
   const { current, needsAttention, completed, cancelled } = groupEvents(visible, now);
   const groups = [
     { title: 'Current Events', events: current },
@@ -159,14 +190,14 @@ export default function EventSection() {
           <button
             className="secondary"
             disabled={locked || organizations.loading || rooms.loading}
-            onClick={() => openForm(event)}
+            onClick={(click) => openForm(event, click.currentTarget)}
           >
             Edit
           </button>
         )}
-        {['draft', 'rejected'].includes(event.status) && (
+        {event.status === 'draft' && (
           <button disabled={locked} onClick={() => transition(event, 'pending')}>
-            Submit for approval
+            {event.rejections.length ? 'Resubmit for approval' : 'Submit for approval'}
           </button>
         )}
         {profile.role === 'admin' && event.status === 'pending' && (
@@ -197,7 +228,7 @@ export default function EventSection() {
             Cancel event
           </button>
         )}
-        {event.status === 'draft' && !event.everPublished && (
+        {event.status === 'draft' && !event.everPublished && !event.rejections.length && (
           <button
             className="text-button danger"
             disabled={locked}
@@ -207,6 +238,39 @@ export default function EventSection() {
           </button>
         )}
       </>
+    );
+  }
+  function closeForm() {
+    setEditing(null);
+    setError('');
+  }
+  function renderForm(onCancel) {
+    return (
+      <EventForm
+        key={editing.id || 'new'}
+        initial={editing}
+        organizations={manageableOrganizations.filter(
+          (organization) =>
+            organization.status === 'active' || organization.id === editing.organizationId,
+        )}
+        rooms={rooms.data.filter(
+          (room) => room.status === 'available' || room.id === editing.roomId,
+        )}
+        schedules={schedules}
+        events={visibleBookingEvents}
+        busy={busy}
+        onCancel={onCancel}
+        onSubmit={(values) =>
+          act(
+            async () => {
+              await saveEvent(editing.id, values, profile);
+              setEditing(null);
+            },
+            'Draft saved. Submit it when ready.',
+            'Save event draft',
+          )
+        }
+      />
     );
   }
   return (
@@ -228,7 +292,11 @@ export default function EventSection() {
         )
       }
     >
-      <ErrorMessage>{error}</ErrorMessage>
+      <ErrorMessage>{!editing?.id && error}</ErrorMessage>
+      {bookingFeedback && <BookingConflict {...bookingFeedback} events={visibleBookingEvents} />}
+      <ErrorMessage>
+        {reservations.error && `Could not load private reviews. ${reservations.error}`}
+      </ErrorMessage>
       <ErrorMessage>{events.error && `Could not load events. ${events.error}`}</ErrorMessage>
       <ErrorMessage>{rooms.error && `Could not load rooms. ${rooms.error}`}</ErrorMessage>
       <ErrorMessage>
@@ -242,36 +310,23 @@ export default function EventSection() {
           {message}
         </p>
       )}
-      {editing && (
-        <div className="panel form-panel">
-          <h3>{editing.id ? 'Edit event' : 'Create event'}</h3>
-          <EventForm
-            key={editing.id || 'new'}
-            initial={editing}
-            organizations={manageableOrganizations.filter(
-              (organization) =>
-                organization.status === 'active' || organization.id === editing.organizationId,
-            )}
-            rooms={rooms.data.filter(
-              (room) => room.status === 'available' || room.id === editing.roomId,
-            )}
-            busy={busy}
-            onCancel={() => {
-              setEditing(null);
-              setError('');
-            }}
-            onSubmit={(values) =>
-              act(
-                async () => {
-                  await saveEvent(editing.id, values, profile);
-                  setEditing(null);
-                },
-                'Draft saved. Submit it when ready.',
-                'Save event draft',
-              )
-            }
-          />
-        </div>
+      {editing?.id ? (
+        <EditDialog
+          title={`Edit ${editing.title}`}
+          busy={busy}
+          error={error}
+          onClose={closeForm}
+          returnFocus={editOpener.current}
+        >
+          {renderForm}
+        </EditDialog>
+      ) : (
+        editing && (
+          <div className="panel form-panel">
+            <h3>Create event</h3>
+            {renderForm(closeForm)}
+          </div>
+        )
       )}
       <div className="toolbar">
         <label className="search">

@@ -90,14 +90,21 @@ service cloud.firestore {
     let onlyStatus = d.diff(old).affectedKeys().hasOnly(['status','updatedAt','reviewedBy','reviewNote','everPublished']);
     return (d.status == 'draft' && old.status in ['draft','pending','approved','rejected'] && d.startsAt > request.time
       && matching(d) && bookingAfter(eventId).status == 'pending' && d.reviewedBy == null && d.reviewNote == '')
-     || (onlyStatus && d.status == 'pending' && old.status in ['draft','rejected'] && d.startsAt > request.time && matching(d) && bookingAfter(eventId).status == 'pending'
+     || (onlyStatus && d.status == 'pending' && old.status == 'draft' && d.startsAt > request.time && matching(d) && bookingAfter(eventId).status == 'pending'
+       && d.reviewedBy == null && d.reviewNote == ''
+       && get(/databases/$(database)/documents/rooms/$(d.roomId)).data.status == 'available'
        && get(/databases/$(database)/documents/organizations/$(d.organizationId)).data.status == 'active')
      || (onlyStatus && admin() && old.status == 'pending' && d.status == 'approved' && d.startsAt > request.time && matching(d)
-      && bookingAfter(eventId).status == 'approved' && d.reviewedBy == request.auth.uid
+      && bookingAfter(eventId).status == 'approved' && bookingAfter(eventId).reviewedBy == request.auth.uid && d.reviewedBy == request.auth.uid
+      && d.reviewNote == '' && eventId in scheduleAfter(d.roomId).eventIds
+      && get(/databases/$(database)/documents/rooms/$(d.roomId)).data.status == 'available'
       && get(/databases/$(database)/documents/organizations/$(d.organizationId)).data.status == 'active')
-     || (onlyStatus && admin() && old.status == 'pending' && d.status == 'rejected' && bookingAfter(eventId).status == 'rejected' && d.reviewedBy == request.auth.uid)
-     || (onlyStatus && d.status == 'cancelled' && old.status in ['draft','pending','approved','rejected'] && bookingAfter(eventId).status == 'cancelled')
+     || (onlyStatus && admin() && old.status == 'pending' && d.status == 'rejected' && bookingAfter(eventId).status == 'rejected'
+      && bookingAfter(eventId).reviewedBy == request.auth.uid && d.reviewedBy == request.auth.uid && d.reviewNote == '')
+     || (onlyStatus && d.status == 'cancelled' && old.status in ['draft','pending','approved','rejected'] && bookingAfter(eventId).status == 'cancelled'
+        && d.reviewNote == old.reviewNote && d.reviewedBy == old.reviewedBy)
      || (onlyStatus && d.status == 'completed' && old.status == 'approved' && d.endsAt <= request.time
+       && d.reviewNote == old.reviewNote && d.reviewedBy == old.reviewedBy
        && getAfter(/databases/$(database)/documents/eventHistory/$(eventId)).data.completedAt == request.time);
    }
    allow read: if signedIn() && (admin() || officer(resource.data.organizationId) || resource.data.status == 'approved'
@@ -136,14 +143,15 @@ service cloud.firestore {
   match /reservations/{eventId} {
    function valid(d) {
     let e = eventAfter(eventId);
-    return d.keys().hasOnly(['eventId','organizationId','roomId','startsAt','endsAt','status','requestedBy','reviewedBy','reviewNote','createdAt'])
+    return d.keys().hasOnly(['eventId','organizationId','roomId','startsAt','endsAt','status','requestedBy','reviewedBy','reviewNote','createdAt','rejections'])
      && d.eventId == eventId && d.organizationId == e.organizationId && d.roomId == e.roomId
      && d.startsAt == e.startsAt && d.endsAt == e.endsAt && text(d.reviewNote) && d.createdAt is timestamp && d.requestedBy == e.createdBy;
    }
    function approve(d) {
     let e = eventAfter(eventId);
     let room = get(/databases/$(database)/documents/rooms/$(d.roomId)).data;
-    return admin() && d.status == 'approved' && resource.data.status == 'pending' && e.status == 'pending'
+    return admin() && d.status == 'approved' && resource.data.status in ['pending','approved'] && e.status == 'approved'
+     && get(/databases/$(database)/documents/events/$(eventId)).data.status == 'pending' && reviewsPreserved(d)
      && d.startsAt > request.time && room.status == 'available' && e.expectedParticipants <= room.capacity
      && d.reviewedBy == request.auth.uid && eventId in scheduleAfter(d.roomId).eventIds
      && get(/databases/$(database)/documents/organizations/$(d.organizationId)).data.status == 'active';
@@ -151,17 +159,36 @@ service cloud.firestore {
    function released() {
     return resource.data.status != 'approved' || resource.data.endsAt <= request.time || !(eventId in scheduleAfter(resource.data.roomId).eventIds);
    }
+   function reviewsPreserved(d) {
+    return d.get('rejections', []) == resource.data.get('rejections', []);
+   }
+   function previousReviews() {
+    let old = resource.data;
+    let oldEvent = get(/databases/$(database)/documents/events/$(eventId)).data;
+    let legacy = oldEvent.status == 'rejected' ? oldEvent : old;
+    let reviews = old.get('rejections', []);
+    return old.status == 'rejected' && reviews.size() == 0
+      ? [{'reason': legacy.reviewNote, 'reviewedBy': legacy.reviewedBy}]
+      : reviews;
+   }
    allow read: if signedIn() && (admin() || officer(resource.data.organizationId));
    allow create: if manager(request.resource.data.organizationId) && valid(request.resource.data)
     && eventAfter(eventId).status == 'draft' && request.resource.data.status == 'pending'
-    && request.resource.data.reviewedBy == null && request.resource.data.reviewNote == '' && request.resource.data.createdAt == request.time;
+    && request.resource.data.reviewedBy == null && request.resource.data.reviewNote == '' && request.resource.data.createdAt == request.time
+    && request.resource.data.get('rejections', []) == [];
    allow update: if manager(resource.data.organizationId) && valid(request.resource.data)
     && request.resource.data.organizationId == resource.data.organizationId && request.resource.data.requestedBy == resource.data.requestedBy
     && request.resource.data.createdAt == resource.data.createdAt && (approve(request.resource.data) || (released() && (
-     (request.resource.data.status == 'pending' && eventAfter(eventId).status in ['draft','pending'] && request.resource.data.reviewedBy == null)
-     || (request.resource.data.status == 'cancelled' && eventAfter(eventId).status == 'cancelled')
-     || (request.resource.data.status == 'rejected' && admin() && (eventAfter(eventId).status == 'rejected' || resource.data.status == 'pending')))));
-   allow delete: if manager(resource.data.organizationId) && resource.data.status != 'approved'
+     (request.resource.data.status == 'pending' && eventAfter(eventId).status == 'draft' && request.resource.data.reviewedBy == null
+      && request.resource.data.reviewNote == '' && request.resource.data.get('rejections', []) == previousReviews())
+     || (request.resource.data.status == 'cancelled' && eventAfter(eventId).status == 'cancelled' && reviewsPreserved(request.resource.data))
+     || (request.resource.data.status == 'rejected' && admin() && eventAfter(eventId).status == 'rejected'
+      && get(/databases/$(database)/documents/events/$(eventId)).data.status == 'pending'
+      && request.resource.data.reviewedBy == request.auth.uid && nonempty(request.resource.data.reviewNote)
+      && request.resource.data.get('rejections', []) == previousReviews().concat([
+       {'reason': request.resource.data.reviewNote, 'reviewedBy': request.auth.uid}
+      ])))));
+   allow delete: if manager(resource.data.organizationId) && resource.data.status != 'approved' && resource.data.get('rejections', []) == []
     && get(/databases/$(database)/documents/events/$(eventId)).data.status == 'draft' && !existsAfter(/databases/$(database)/documents/events/$(eventId));
   }
   // Each write inserts/removes exactly one entry; existing order stays unchanged.
@@ -178,7 +205,8 @@ service cloud.firestore {
     return d.action == 'add' && d.entries.size() == old.entries.size() + 1
      && e.keys().hasOnly(['eventId','startsAt','endsAt']) && e.eventId == d.eventId && d.eventIds[i] == d.eventId
      && !(d.eventId in old.eventIds) && d.entries.removeAll([e]) == old.entries && d.eventIds.removeAll([d.eventId]) == old.eventIds
-     && r.roomId == room && r.status == 'approved' && e.startsAt == r.startsAt && e.endsAt == r.endsAt && e.endsAt > e.startsAt
+     && r.roomId == room && r.status == 'approved' && eventAfter(d.eventId).status == 'approved'
+     && e.startsAt == r.startsAt && e.endsAt == r.endsAt && e.endsAt > e.startsAt
      && (i == 0 || d.entries[i - 1].endsAt <= e.startsAt)
      && (i == d.entries.size() - 1 || e.endsAt <= d.entries[i + 1].startsAt);
    }

@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
-import { asDate } from '../../shared/dateTime';
+import { asDate } from './dateTime';
 
-export default function useEventClock(events) {
+export default function useScheduleClock(events) {
   const [clockTick, updateClock] = useState(0);
   const now = Date.now();
   const nextBoundary = events
-    .filter((event) => event.status === 'approved' || event.status === 'pending')
     .flatMap((event) => [asDate(event.startsAt), asDate(event.endsAt)])
     .reduce((next, date) => (date > now ? Math.min(next, date) : next), Infinity);
 

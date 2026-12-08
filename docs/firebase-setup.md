@@ -58,7 +58,7 @@ Additional officers can be assigned to that organization through the admin secti
 
 ## 5. Try the workflow
 
-As admin create an available room. As officer create an organization and an event, then submit it. As admin approve the reservation under **Reservations**, then approve the event under **Events**. As student register; as officer record attendance.
+As admin create an available room. As officer create an organization and an event, then submit it. As admin approve from **Events** or **Reservations**; either action publishes the event and confirms the room in one transaction. As student register; as officer record attendance. See the [database design](./database.md) for compatibility with pre-existing reservations and rejection notes.
 
 Collections appear automatically when records are first written. No need to manually create empty collections.
 

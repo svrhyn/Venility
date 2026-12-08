@@ -1,53 +1,85 @@
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
-import useRecords from '../../shared/useRecords';
-import { listReservations, listSchedules, reviewReservation } from './reservationService';
-import { listEvents } from '../events/eventService';
-import { listRooms } from '../rooms/roomService';
-import { formatDate } from '../../shared/dateTime';
+import useLiveRecords from '../../shared/useLiveRecords';
+import useScheduleClock from '../../shared/useScheduleClock';
+import { watchManagedReservations, watchSchedules, reviewReservation } from './reservationService';
+import { watchManagedEvents } from '../events/eventService';
+import { watchRooms } from '../rooms/roomService';
+import { asDate, formatDate } from '../../shared/dateTime';
 import { readableError } from '../../shared/errors';
 import Section from '../../components/Section';
 import StatusBadge from '../../components/StatusBadge';
 import ErrorMessage from '../../components/ErrorMessage';
 import LoadingMessage from '../../components/LoadingMessage';
+import { BookingConflict } from './BookingSlots';
+import { BookingConflictError } from './bookingPolicy';
 
 export default function ReservationSection() {
   const { profile } = useAuth();
-  const records = useRecords(() => listReservations(profile), [profile.organizationId]);
-  const events = useRecords(() => listEvents(profile), [profile.organizationId]);
-  const rooms = useRecords(listRooms);
-  const schedules = useRecords(listSchedules);
+  const { role, organizationId } = profile;
+  const watchBookings = useCallback(
+    (receive, fail) => watchManagedReservations({ role, organizationId }, receive, fail),
+    [role, organizationId],
+  );
+  const watchEvents = useCallback(
+    (receive, fail) => watchManagedEvents({ role, organizationId }, receive, fail),
+    [role, organizationId],
+  );
+  const records = useLiveRecords(watchBookings);
+  const events = useLiveRecords(watchEvents);
+  const rooms = useLiveRecords(watchRooms);
+  const schedules = useLiveRecords(watchSchedules);
+  const entries = schedules.data.flatMap((schedule) =>
+    schedule.entries.map((entry) => ({ ...entry, roomId: schedule.id })),
+  );
+  const now = useScheduleClock(entries);
+  const activeEntries = entries.filter((entry) => asDate(entry.endsAt) > now);
   const [status, setStatus] = useState('all');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [conflict, setConflict] = useState(null);
+  const pending = useRef(false);
   async function review(reservation, decision) {
+    if (pending.current) return;
     const note = window.prompt(
-      `${decision === 'approved' ? 'Approve' : 'Reject'} this room request. Review note (optional):`,
+      decision === 'approved'
+        ? 'Approve the event and confirm its room. Review note (optional):'
+        : 'Why are you rejecting this event and room request?',
       '',
     );
     if (note === null) return;
+    pending.current = true;
     setBusy(true);
     setError('');
     setMessage('');
+    setConflict(null);
     try {
       await reviewReservation(reservation.id, decision, note, profile);
-      records.reload();
-      schedules.reload();
-      setMessage(`Reservation ${decision}.`);
+      setMessage(
+        decision === 'approved'
+          ? 'Event approved and room confirmed.'
+          : 'Event and room request rejected.',
+      );
     } catch (reason) {
-      setError(readableError(reason));
+      if (reason instanceof BookingConflictError) setConflict(reason);
+      else setError(readableError(reason));
     } finally {
+      pending.current = false;
       setBusy(false);
     }
   }
   const eventFor = (id) => events.data.find((event) => event.id === id);
   const roomName = (id) => rooms.data.find((room) => room.id === id)?.name || id;
   return (
-    <Section title="Room reservations" subtitle="Approve the room before approving its event">
+    <Section
+      title="Room reservations"
+      subtitle="Event approval confirms the room for its scheduled time"
+    >
       <ErrorMessage>
         {error || records.error || events.error || rooms.error || schedules.error}
       </ErrorMessage>
+      {conflict && <BookingConflict room={conflict.room} conflicts={conflict.conflicts} />}
       {message && (
         <p className="message success" role="status">
           {message}
@@ -105,11 +137,11 @@ export default function ReservationSection() {
                     </td>
                     <td>
                       {profile.role === 'admin' &&
-                      record.status === 'pending' &&
+                      ['pending', 'approved'].includes(record.status) &&
                       eventFor(record.eventId)?.status === 'pending' ? (
                         <div className="row-actions">
                           <button disabled={busy} onClick={() => review(record, 'approved')}>
-                            Approve
+                            Approve event
                           </button>
                           <button
                             className="secondary danger"
@@ -138,23 +170,19 @@ export default function ReservationSection() {
       <div className="panel availability">
         <h3>Approved room schedules</h3>
         <p className="muted">
-          Other times are available to request. Approval checks the latest schedule automatically.
+          Check a specific room and time range in Rooms &amp; Facilities. Approval rechecks the
+          latest schedule.
         </p>
-        {schedules.data.flatMap((schedule) =>
-          schedule.entries.map((entry) => (
-            <p key={entry.eventId}>
-              <strong>{roomName(schedule.id)}</strong> · {formatDate(entry.startsAt)} —{' '}
-              {formatDate(entry.endsAt)}
-            </p>
-          )),
-        )}
-        {!schedules.data.some((schedule) => schedule.entries.length) && (
+        {activeEntries.map((entry) => (
+          <p key={entry.eventId}>
+            <strong>{roomName(entry.roomId)}</strong> · {formatDate(entry.startsAt)} —{' '}
+            {formatDate(entry.endsAt)}
+          </p>
+        ))}
+        {!schedules.loading && !schedules.error && !activeEntries.length && (
           <p className="muted">No approved bookings.</p>
         )}
-        <p className="muted">
-          Each room supports up to eight future approved bookings. Past bookings are cleared from
-          this availability list during the next approval.
-        </p>
+        <p className="muted">Each room supports up to eight ongoing or future approved bookings.</p>
       </div>
     </Section>
   );

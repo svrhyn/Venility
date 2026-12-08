@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { readableError, reportFirebaseError } from '../shared/errors';
 import ErrorMessage from './ErrorMessage';
+import EditDialog from './EditDialog';
 import LoadingMessage from './LoadingMessage';
 import Section from './Section';
 import StatusBadge from './StatusBadge';
@@ -22,6 +23,7 @@ export default function RecordManager({
   Details,
   Form,
   columns,
+  statusLabel = 'Status',
 }) {
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
@@ -30,6 +32,7 @@ export default function RecordManager({
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const pending = useRef(false);
+  const editOpener = useRef(null);
   const activeForm = editing && (editing.id ? canEdit(editing) : canCreate) ? editing : null;
   const selected = records.data.find((record) => record.id === detailsId);
   async function mutate(operation, success, action) {
@@ -42,7 +45,6 @@ export default function RecordManager({
       await operation();
       setEditing(null);
       setMessage(success);
-      records.reload?.();
     } catch (reason) {
       reportFirebaseError(`${action} ${recordLabel}`, reason);
       setError(readableError(reason));
@@ -51,11 +53,12 @@ export default function RecordManager({
       setBusy(false);
     }
   }
-  function openForm(record) {
+  function openForm(record, opener) {
     if (busy || activeForm) return;
     setError('');
     setMessage('');
     setDetailsId(null);
+    editOpener.current = opener;
     setEditing(record);
   }
   function submit(values) {
@@ -64,6 +67,21 @@ export default function RecordManager({
       () => (activeForm.id ? save(activeForm.id, values) : create(values)),
       activeForm.id ? 'Changes saved.' : 'Record added.',
       activeForm.id ? 'Update' : 'Create',
+    );
+  }
+  function closeForm() {
+    setEditing(null);
+    setError('');
+  }
+  function renderForm(onCancel) {
+    return (
+      <Form
+        key={activeForm.id || 'new'}
+        initial={activeForm}
+        busy={busy}
+        onSubmit={submit}
+        onCancel={onCancel}
+      />
     );
   }
   function archiveRecord(record) {
@@ -92,7 +110,7 @@ export default function RecordManager({
         )
       }
     >
-      <ErrorMessage>{error}</ErrorMessage>
+      <ErrorMessage>{!activeForm?.id && error}</ErrorMessage>
       <ErrorMessage>
         {records.error && `Could not load ${title.toLowerCase()}. ${records.error}`}
       </ErrorMessage>
@@ -101,22 +119,23 @@ export default function RecordManager({
           {message}
         </p>
       )}
-      {activeForm && (
-        <div className="panel form-panel">
-          <h3>
-            {activeForm.id ? 'Edit' : 'Add'} {recordLabel}
-          </h3>
-          <Form
-            key={activeForm.id || 'new'}
-            initial={activeForm}
-            busy={busy}
-            onSubmit={submit}
-            onCancel={() => {
-              setEditing(null);
-              setError('');
-            }}
-          />
-        </div>
+      {activeForm?.id ? (
+        <EditDialog
+          title={`Edit ${activeForm.name}`}
+          busy={busy}
+          error={error}
+          onClose={closeForm}
+          returnFocus={editOpener.current}
+        >
+          {renderForm}
+        </EditDialog>
+      ) : (
+        activeForm && (
+          <div className="panel form-panel">
+            <h3>Add {recordLabel}</h3>
+            {renderForm(closeForm)}
+          </div>
+        )
       )}
       {!activeForm && Details && selected && (
         <Details key={selected.id} record={selected} onClose={() => setDetailsId(null)} />
@@ -142,7 +161,7 @@ export default function RecordManager({
                   {columns.map((column) => (
                     <th key={column.label}>{column.label}</th>
                   ))}
-                  <th>Status</th>
+                  <th>{statusLabel}</th>
                   {(editable || Details) && <th>Actions</th>}
                 </tr>
               </thead>
@@ -178,7 +197,7 @@ export default function RecordManager({
                             <button
                               className="text-button"
                               disabled={busy || Boolean(activeForm)}
-                              onClick={() => openForm(record)}
+                              onClick={(event) => openForm(record, event.currentTarget)}
                             >
                               Edit
                             </button>

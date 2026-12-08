@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { readableError } from '../../shared/errors';
+import { readableError } from './errors';
 
 const loading = { data: [], loading: true, error: '' };
 
-export default function useEventFeed(watch) {
+export default function useLiveRecords(watch) {
   const [version, setVersion] = useState(0);
   const [result, setResult] = useState(null);
   const reload = useCallback(() => setVersion((value) => value + 1), []);

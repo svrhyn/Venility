@@ -1,9 +1,23 @@
-import { collection, doc, getDocs, query, where } from 'firebase/firestore';
+import { collection, doc, getDocs, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../firebase/firebase';
 
 export const recordRef = (name, id) => doc(db, name, id);
 export function recordsFrom(snapshot) {
   return snapshot.docs.map((record) => ({ ...record.data(), id: record.id }));
+}
+export function watchRecords(source, receive, fail) {
+  if (!source) {
+    receive([]);
+    return () => {};
+  }
+  return onSnapshot(
+    source,
+    { includeMetadataChanges: true },
+    (snapshot) => {
+      if (!snapshot.metadata.hasPendingWrites) receive(recordsFrom(snapshot));
+    },
+    fail,
+  );
 }
 export async function listRecords(name, ...filters) {
   return recordsFrom(await getDocs(query(collection(db, name), ...filters)));

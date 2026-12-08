@@ -35,7 +35,25 @@ export default function EventList({ events, rooms, organizations, renderActions,
               </div>
             )}
           </dl>
-          {!student && event.reviewNote && (
+          {!student && event.rejections?.length > 0 && (
+            <div className="review-note">
+              <p>
+                <strong>Last rejection:</strong>{' '}
+                {event.rejections.at(-1).reason || 'No reason recorded'}
+              </p>
+              {event.rejections.length > 1 && (
+                <details>
+                  <summary>Earlier rejection reasons</summary>
+                  <ol>
+                    {event.rejections.slice(0, -1).map((review, index) => (
+                      <li key={index}>{review.reason || 'No reason recorded'}</li>
+                    ))}
+                  </ol>
+                </details>
+              )}
+            </div>
+          )}
+          {!student && !event.rejections?.length && event.reviewNote && (
             <p className="review-note">Review: {event.reviewNote}</p>
           )}
           {renderActions && <div className="event-actions">{renderActions(event)}</div>}

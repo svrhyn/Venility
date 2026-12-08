@@ -1,24 +1,26 @@
 import { useAuth } from '../../auth/AuthProvider';
 import RecordManager from '../../components/RecordManager';
 import RoomForm from './RoomForm';
-import useRecords from '../../shared/useRecords';
-import { listRooms, createRoom, saveRoom, archiveRoom, deleteRoom } from './roomService';
+import RoomDetails from './RoomDetails';
+import useLiveRecords from '../../shared/useLiveRecords';
+import { watchRooms, createRoom, saveRoom, deleteRoom } from './roomService';
 
 export default function RoomSection() {
   const { profile } = useAuth();
-  const records = useRecords(listRooms, [], 'rooms');
+  const records = useLiveRecords(watchRooms);
   return (
     <RecordManager
       title="Rooms & facilities"
-      subtitle="Check Reservations for availability by date"
+      subtitle="View room details and check availability for a specific schedule"
       recordLabel="room"
       records={records}
       create={createRoom}
       save={saveRoom}
-      archive={archiveRoom}
       remove={profile.role === 'admin' ? deleteRoom : null}
       editable={profile.role === 'admin'}
       Form={RoomForm}
+      Details={RoomDetails}
+      statusLabel="Operational status"
       columns={[
         { label: 'Location', render: (room) => room.building },
         { label: 'Capacity', render: (room) => `${room.capacity} people` },

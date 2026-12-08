@@ -10,13 +10,13 @@ import { listRegistrations, registerForEvent } from '../registrations/registrati
 import { listRooms } from '../rooms/roomService';
 import EventGroup from './EventGroup';
 import { watchApprovedEvents, watchEventHistory } from './eventService';
-import useEventFeed from './useEventFeed';
-import useEventClock from './useEventClock';
+import useLiveRecords from '../../shared/useLiveRecords';
+import useScheduleClock from '../../shared/useScheduleClock';
 
 export default function StudentEventSection() {
   const { profile } = useAuth();
-  const approved = useEventFeed(watchApprovedEvents);
-  const history = useEventFeed(watchEventHistory);
+  const approved = useLiveRecords(watchApprovedEvents);
+  const history = useLiveRecords(watchEventHistory);
   const rooms = useRecords(listRooms, [], 'rooms');
   const organizations = useOrganizations(profile);
   const registrations = useRecords(() => listRegistrations(profile), [profile.id], 'registrations');
@@ -25,7 +25,7 @@ export default function StudentEventSection() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const now = useEventClock(approved.data);
+  const now = useScheduleClock(approved.data);
   const term = search.trim().toLowerCase();
   const matches = (event) =>
     `${event.title} ${event.description || ''}`.toLowerCase().includes(term);

@@ -187,7 +187,6 @@ it('keeps inactive organizations private and exposes the same ID after reactivat
 it('allows directory event queries without exposing another organization’s drafts', async () => {
   const admin = dbFor('admin');
   await approveBooking(admin, 'eventA', 'admin', '');
-  await changeEventStatus(admin, 'eventA', 'approved', 'admin');
   for (const uid of ['student', 'outsider']) {
     const db = dbFor(uid);
     const events = collection(db, 'events');
@@ -228,6 +227,16 @@ it('serializes competing approvals and permits adjacent bookings', async () => {
     approveBooking(db, 'eventB', 'admin', ''),
   ]);
   expect(results.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
+  const rejected = results.find((result) => result.status === 'rejected');
+  expect(rejected.reason).toMatchObject({
+    room: 'Lab',
+    conflicts: [expect.objectContaining({ title: expect.stringMatching(/^event[AB]$/) })],
+  });
+  const loser = results[0].status === 'rejected' ? 'eventA' : 'eventB';
+  const winner = loser === 'eventA' ? 'eventB' : 'eventA';
+  expect((await getDoc(doc(db, 'events', loser))).data().status).toBe('pending');
+  expect((await getDoc(doc(db, 'reservations', winner))).data().status).toBe('approved');
+  expect((await getDoc(doc(db, 'events', winner))).data().status).toBe('approved');
   expect((await getDoc(doc(db, 'roomSchedules/room'))).data().entries).toHaveLength(1);
 });
 it('permits adjacent bookings and rejects forged approvals or missing guards', async () => {
@@ -245,11 +254,8 @@ it('permits adjacent bookings and rejects forged approvals or missing guards', a
   );
   await assertFails(updateDoc(doc(db, 'roomSchedules/room'), { entries: [] }));
 });
-it('requires reservation approval before event approval and atomically cancels the booking', async () => {
+it('requires atomic publishing and room confirmation, and releases the slot on cancellation', async () => {
   const db = dbFor('admin');
-  await expect(changeEventStatus(db, 'eventA', 'approved', 'admin', '')).rejects.toThrow(
-    /approve the room reservation/i,
-  );
   await assertFails(
     updateDoc(doc(db, 'events/eventA'), {
       status: 'approved',
@@ -258,16 +264,16 @@ it('requires reservation approval before event approval and atomically cancels t
       reviewedBy: 'admin',
     }),
   );
-  await approveBooking(db, 'eventA', 'admin', '');
   await assertSucceeds(changeEventStatus(db, 'eventA', 'approved', 'admin', ''));
+  expect((await getDoc(doc(db, 'reservations/eventA'))).data().status).toBe('approved');
   await assertSucceeds(changeEventStatus(dbFor('officer'), 'eventA', 'cancelled', 'officer', ''));
   expect((await getDoc(doc(db, 'reservations/eventA'))).data().status).toBe('cancelled');
   expect((await getDoc(doc(db, 'roomSchedules/room'))).data().entries).toHaveLength(0);
+  await assertSucceeds(approveBooking(db, 'eventB', 'admin', ''));
 });
 it('resets approved schedules and releases their locks on edit', async () => {
   const db = dbFor('admin');
   await approveBooking(db, 'eventA', 'admin', '');
-  await changeEventStatus(db, 'eventA', 'approved', 'admin', '');
   await saveEventRecord(
     dbFor('officer'),
     'eventA',
@@ -281,7 +287,6 @@ it('resets approved schedules and releases their locks on edit', async () => {
 it('supports the full role workflow and rejects duplicate/forged participant records', async () => {
   const adminDb = dbFor('admin');
   await approveBooking(adminDb, 'eventA', 'admin', '');
-  await changeEventStatus(adminDb, 'eventA', 'approved', 'admin', '');
   const db = dbFor('student');
   const registration = {
     eventId: 'eventA',
@@ -460,7 +465,6 @@ it('lets an admin assign roles but rejects student registration on a pending eve
 it('preserves publication history when a published event is edited back to draft', async () => {
   const db = dbFor('admin');
   await approveBooking(db, 'eventA', 'admin', '');
-  await changeEventStatus(db, 'eventA', 'approved', 'admin', '');
   await saveEventRecord(
     dbFor('officer'),
     'eventA',
@@ -479,9 +483,8 @@ it('preserves publication history when a published event is edited back to draft
 
 it('blocks proposals and approvals for an inactive organization', async () => {
   const db = dbFor('admin');
-  await approveBooking(db, 'eventC', 'admin', '');
   await updateDoc(doc(db, 'organizations/org'), { status: 'inactive' });
-  await assertFails(approveBooking(db, 'eventA', 'admin', ''));
+  await expect(approveBooking(db, 'eventA', 'admin', '')).rejects.toThrow(/reactivate/i);
   await expect(changeEventStatus(db, 'eventC', 'approved', 'admin', '')).rejects.toThrow(
     /reactivate/i,
   );
@@ -529,7 +532,6 @@ it('deletes unused rooms but preserves rooms already referenced by events', asyn
 it('can cancel a booking even if room capacity was reduced after approval', async () => {
   const db = dbFor('admin');
   await approveBooking(db, 'eventA', 'admin', '');
-  await changeEventStatus(db, 'eventA', 'approved', 'admin', '');
   await updateDoc(doc(db, 'rooms/room'), { capacity: 5 });
   await assertSucceeds(changeEventStatus(dbFor('officer'), 'eventA', 'cancelled', 'officer', ''));
 });
@@ -549,7 +551,6 @@ it('approves a third event inserted between two existing bookings', async () => 
   });
   for (const id of ['first', 'second', 'third']) {
     await approveBooking(db, id, 'admin', '');
-    await changeEventStatus(db, id, 'approved', 'admin', '');
   }
   expect((await getDoc(doc(db, 'roomSchedules/room'))).data().eventIds).toEqual([
     'first',
@@ -587,4 +588,92 @@ it('approves a third reservation after two earlier bookings have expired', async
   });
   await approveBooking(db, 'eventA', 'admin', '');
   expect((await getDoc(doc(db, 'roomSchedules/room'))).data().eventIds).toEqual(['eventA']);
+});
+
+it('keeps proposals nonexclusive and rejection history private across revisions of the same event', async () => {
+  const admin = dbFor('admin');
+  const officer = dbFor('officer');
+  const officerProfile = profile('officer', 'officer', 'org');
+  await approveBooking(admin, 'eventA', 'admin', 'Private approval note');
+  const first = await saveEventRecord(officer, null, event('Competing draft'), officerProfile);
+  const second = await saveEventRecord(officer, null, event('Second draft'), officerProfile);
+  await expect(changeEventStatus(officer, first, 'pending', 'officer')).resolves.toMatchObject({
+    room: 'Lab',
+    conflicts: [expect.objectContaining({ eventId: 'eventA' })],
+  });
+  await assertSucceeds(changeEventStatus(officer, second, 'pending', 'officer'));
+  await expect(approveBooking(admin, first, 'admin')).rejects.toThrow(/already reserved/i);
+  await assertFails(approveBooking(officer, 'eventC', 'officer'));
+  await assertFails(getDoc(doc(dbFor('student'), 'roomSchedules/room')));
+  await assertFails(updateDoc(doc(officer, 'rooms/room'), { name: 'Not allowed' }));
+  await assertFails(getDoc(doc(dbFor('student'), 'events', first)));
+  expect((await getDoc(doc(dbFor('student'), 'events/eventA'))).data().reviewNote).toBe('');
+
+  const original = (await getDoc(doc(officer, 'events', first))).data();
+  await assertSucceeds(changeEventStatus(admin, first, 'rejected', 'admin', 'Revise the schedule'));
+  await expect(changeEventStatus(officer, first, 'pending', 'officer')).rejects.toThrow(
+    /save your revisions/i,
+  );
+  await assertFails(
+    saveEventRecord(dbFor('outsider'), first, event('Outside edit'), officerProfile),
+  );
+  await expect(
+    saveEventRecord(officer, first, event('First revision', time(2), time(3)), officerProfile),
+  ).resolves.toBe(first);
+  await assertSucceeds(changeEventStatus(officer, first, 'pending', 'officer'));
+  await assertSucceeds(changeEventStatus(admin, first, 'rejected', 'admin', 'Revise the title'));
+  await saveEventRecord(officer, first, event('Second revision', time(2), time(3)), officerProfile);
+  await assertFails(updateDoc(doc(officer, 'reservations', first), { rejections: [] }));
+  await assertSucceeds(changeEventStatus(officer, first, 'pending', 'officer'));
+  await assertSucceeds(approveBooking(admin, first, 'admin'));
+  const reviewed = (await getDoc(doc(officer, 'reservations', first))).data();
+  expect(reviewed.rejections.map((review) => review.reason)).toEqual([
+    'Revise the schedule',
+    'Revise the title',
+  ]);
+  expect((await getDoc(doc(officer, 'events', first))).data()).toMatchObject({
+    createdAt: original.createdAt,
+    createdBy: original.createdBy,
+    status: 'approved',
+  });
+  await assertFails(getDoc(doc(dbFor('student'), 'reservations', first)));
+});
+
+it('reuses a legacy approved lock and retains a legacy rejection on revision', async () => {
+  const admin = dbFor('admin');
+  const officer = dbFor('officer');
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const entry = { eventId: 'eventA', startsAt: time(1), endsAt: time(2) };
+    await updateDoc(doc(db, 'reservations/eventA'), { status: 'approved', reviewedBy: 'admin' });
+    await setDoc(doc(db, 'roomSchedules/room'), {
+      entries: [entry],
+      eventIds: ['eventA'],
+      action: 'add',
+      eventId: 'eventA',
+      index: 0,
+    });
+    await updateDoc(doc(db, 'events/eventC'), {
+      status: 'rejected',
+      reviewNote: 'Legacy reason',
+      reviewedBy: 'admin',
+    });
+    await updateDoc(doc(db, 'reservations/eventC'), {
+      status: 'rejected',
+      reviewNote: 'Legacy reason',
+    });
+  });
+  await assertSucceeds(approveBooking(admin, 'eventA', 'admin'));
+  expect((await getDoc(doc(admin, 'roomSchedules/room'))).data().eventIds).toEqual(['eventA']);
+  await assertSucceeds(
+    saveEventRecord(
+      officer,
+      'eventC',
+      event('Revised legacy event', time(2), time(3)),
+      profile('officer', 'officer', 'org'),
+    ),
+  );
+  expect((await getDoc(doc(officer, 'reservations/eventC'))).data().rejections).toEqual([
+    { reason: 'Legacy reason', reviewedBy: 'admin' },
+  ]);
 });
