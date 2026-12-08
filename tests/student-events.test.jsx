@@ -51,7 +51,8 @@ it('orders current and completed events separately and handles live changes and 
   });
   render(<StudentEventSection />);
   const current = within(screen.getByRole('region', { name: 'Current Events' }));
-  const past = within(screen.getByRole('region', { name: 'Past Events' }));
+  const past = within(screen.getByRole('region', { name: 'Completed Events' }));
+  expect(screen.queryByRole('region', { name: 'Cancelled Events' })).not.toBeInTheDocument();
   expect(current.getByText(/loading/i)).toBeInTheDocument();
 
   const newHistory = completed('Latest completed', -15);

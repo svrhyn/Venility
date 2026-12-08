@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { doc, writeBatch } from 'firebase/firestore';
 import { db } from '../../firebase/firebase';
 import { useAuth } from '../../auth/AuthProvider';
@@ -6,34 +6,66 @@ import useRecords from '../../shared/useRecords';
 import { readableError, reportFirebaseError } from '../../shared/errors';
 import { asDate } from '../../shared/dateTime';
 import {
-  listEventHistory,
-  listEvents,
   publishEventHistory,
   saveEvent,
   setEventStatus,
+  watchEventHistory,
+  watchManagedEvents,
 } from './eventService';
+import useEventFeed from './useEventFeed';
+import useEventClock from './useEventClock';
 import { listRooms } from '../rooms/roomService';
 import useOrganizations from '../organizations/useOrganizations';
 import EventForm from './EventForm';
-import EventList from './EventList';
+import EventGroup from './EventGroup';
 import Section from '../../components/Section';
 import LoadingMessage from '../../components/LoadingMessage';
 import ErrorMessage from '../../components/ErrorMessage';
 
+function noEventHistory(receive) {
+  receive([]);
+  return () => {};
+}
+
+function groupEvents(events, now) {
+  const ongoing = [];
+  const upcoming = [];
+  const needsAttention = [];
+  const completed = [];
+  const cancelled = [];
+  for (const event of events) {
+    const startsAt = asDate(event.startsAt);
+    if (event.status === 'completed') completed.push(event);
+    else if (event.status === 'cancelled') cancelled.push(event);
+    else if (event.status === 'approved' && startsAt <= now && asDate(event.endsAt) > now)
+      ongoing.push(event);
+    else if (['approved', 'pending'].includes(event.status) && startsAt > now) upcoming.push(event);
+    else needsAttention.push(event);
+  }
+  const byStart = (a, b) => asDate(a.startsAt) - asDate(b.startsAt);
+  // Terminal events cannot be edited, so their last update is the status transition.
+  const byLatestChange = (a, b) => asDate(b.updatedAt) - asDate(a.updatedAt);
+  return {
+    current: [...ongoing.sort(byStart), ...upcoming.sort(byStart)],
+    needsAttention: needsAttention.sort(byStart),
+    completed: completed.sort(byLatestChange),
+    cancelled: cancelled.sort(byLatestChange),
+  };
+}
+
 export default function EventSection() {
   const { profile } = useAuth();
-  const events = useRecords(
-    () => listEvents(profile),
-    [profile.role, profile.organizationId],
-    'events',
+  const { role, organizationId } = profile;
+  const admin = role === 'admin';
+  const watchEvents = useCallback(
+    (receive, fail) => watchManagedEvents({ role, organizationId }, receive, fail),
+    [role, organizationId],
   );
+  const events = useEventFeed(watchEvents);
+  const now = useEventClock(events.data);
   const rooms = useRecords(listRooms, [], 'rooms');
   const organizations = useOrganizations(profile);
-  const history = useRecords(
-    () => (profile.role === 'admin' ? listEventHistory() : []),
-    [profile.role],
-    'event history',
-  );
+  const history = useEventFeed(admin ? watchEventHistory : noEventHistory);
   const [editing, setEditing] = useState(null);
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState('all');
@@ -41,7 +73,6 @@ export default function EventSection() {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const admin = profile.role === 'admin';
   const publishedIds = new Set(history.data.map((event) => event.id));
   const unpublishedHistory =
     admin && !history.loading && !history.error
@@ -63,12 +94,10 @@ export default function EventSection() {
     try {
       await action();
       setMessage(success);
-      events.reload();
     } catch (reason) {
       reportFirebaseError(operation, reason);
       setError(readableError(reason));
     } finally {
-      if (admin) history.reload();
       pending.current = false;
       setBusy(false);
     }
@@ -108,13 +137,19 @@ export default function EventSection() {
       'Delete event draft',
     );
   }
-  const visible = events.data
-    .filter(
-      (event) =>
-        `${event.title} ${event.description}`.toLowerCase().includes(search.toLowerCase()) &&
-        (status === 'all' || event.status === status),
-    )
-    .sort((a, b) => asDate(a.startsAt) - asDate(b.startsAt));
+  const term = search.trim().toLowerCase();
+  const visible = events.data.filter(
+    (event) =>
+      `${event.title} ${event.description || ''}`.toLowerCase().includes(term) &&
+      (status === 'all' || event.status === status),
+  );
+  const { current, needsAttention, completed, cancelled } = groupEvents(visible, now);
+  const groups = [
+    { title: 'Current Events', events: current },
+    ...(needsAttention.length ? [{ title: 'Needs Attention', events: needsAttention }] : []),
+    { title: 'Completed Events', events: completed },
+    { title: 'Cancelled Events', events: cancelled },
+  ];
   function actions(event) {
     if (profile.role === 'officer' && event.organizationId !== profile.organizationId) return null;
     const terminal = ['cancelled', 'completed'].includes(event.status);
@@ -148,7 +183,7 @@ export default function EventSection() {
             </button>
           </>
         )}
-        {event.status === 'approved' && asDate(event.endsAt) <= new Date() && (
+        {event.status === 'approved' && asDate(event.endsAt) <= now && (
           <button disabled={locked} onClick={() => transition(event, 'completed')}>
             Mark completed
           </button>
@@ -287,18 +322,17 @@ export default function EventSection() {
       </div>
       {events.loading ? (
         <LoadingMessage />
-      ) : events.error ? null : visible.length ? (
-        <EventList
-          events={visible}
-          rooms={rooms.data}
-          organizations={organizations.data}
-          renderActions={actions}
-        />
-      ) : (
-        <div className="empty panel">
-          <h3>No events found</h3>
-          <p>Create an event or adjust your filters</p>
-        </div>
+      ) : events.error ? null : (
+        groups.map((group) => (
+          <EventGroup
+            key={group.title}
+            title={group.title}
+            events={group.events}
+            rooms={rooms.data}
+            organizations={organizations.data}
+            renderActions={actions}
+          />
+        ))
       )}
     </Section>
   );

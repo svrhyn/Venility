@@ -8,9 +8,13 @@ export function recordsFrom(snapshot) {
 export async function listRecords(name, ...filters) {
   return recordsFrom(await getDocs(query(collection(db, name), ...filters)));
 }
-export function listManagedRecords(name, profile) {
-  if (profile.role === 'admin') return listRecords(name);
+export function managedRecordsQuery(name, profile) {
+  if (profile.role === 'admin') return collection(db, name);
   if (profile.role === 'officer' && profile.organizationId)
-    return listRecords(name, where('organizationId', '==', profile.organizationId));
-  return Promise.resolve([]);
+    return query(collection(db, name), where('organizationId', '==', profile.organizationId));
+  return null;
+}
+export async function listManagedRecords(name, profile) {
+  const source = managedRecordsQuery(name, profile);
+  return source ? recordsFrom(await getDocs(source)) : [];
 }

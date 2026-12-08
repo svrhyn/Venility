@@ -1,7 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthProvider';
 import ErrorMessage from '../../components/ErrorMessage';
-import LoadingMessage from '../../components/LoadingMessage';
 import Section from '../../components/Section';
 import { asDate } from '../../shared/dateTime';
 import { readableError, reportFirebaseError } from '../../shared/errors';
@@ -9,45 +8,15 @@ import useRecords from '../../shared/useRecords';
 import useOrganizations from '../organizations/useOrganizations';
 import { listRegistrations, registerForEvent } from '../registrations/registrationService';
 import { listRooms } from '../rooms/roomService';
-import EventList from './EventList';
+import EventGroup from './EventGroup';
 import { watchApprovedEvents, watchEventHistory } from './eventService';
-
-const initialFeed = { data: [], loading: true, error: '' };
-
-function useEventFeed(watch, version) {
-  const [feed, setFeed] = useState(initialFeed);
-  useEffect(() => {
-    setFeed(initialFeed);
-    return watch(
-      (data) => setFeed({ data, loading: false, error: '' }),
-      (reason) => setFeed({ data: [], loading: false, error: readableError(reason) }),
-    );
-  }, [watch, version]);
-  return feed;
-}
-
-function StudentEventGroup({ title, feed, events, rooms, organizations, renderActions }) {
-  return (
-    <section className="student-event-group" aria-label={title}>
-      <h2>{title}</h2>
-      {feed.loading ? (
-        <LoadingMessage />
-      ) : feed.error ? (
-        <ErrorMessage>{`Could not load ${title.toLowerCase()}. ${feed.error}`}</ErrorMessage>
-      ) : events.length ? (
-        <EventList {...{ events, rooms, organizations, renderActions }} student />
-      ) : (
-        <p className="empty panel">No {title.toLowerCase()} found.</p>
-      )}
-    </section>
-  );
-}
+import useEventFeed from './useEventFeed';
+import useEventClock from './useEventClock';
 
 export default function StudentEventSection() {
   const { profile } = useAuth();
-  const [version, setVersion] = useState(0);
-  const approved = useEventFeed(watchApprovedEvents, version);
-  const history = useEventFeed(watchEventHistory, version);
+  const approved = useEventFeed(watchApprovedEvents);
+  const history = useEventFeed(watchEventHistory);
   const rooms = useRecords(listRooms, [], 'rooms');
   const organizations = useOrganizations(profile);
   const registrations = useRecords(() => listRegistrations(profile), [profile.id], 'registrations');
@@ -56,23 +25,7 @@ export default function StudentEventSection() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
-  const [clockTick, updateClock] = useState(0);
-
-  useEffect(() => {
-    // Timestamp comparisons are absolute; date formatting uses Asia/Manila.
-    const now = Date.now();
-    const nextBoundary = approved.data
-      .flatMap((event) => [asDate(event.startsAt), asDate(event.endsAt)])
-      .reduce((next, date) => (date > now ? Math.min(next, date) : next), Infinity);
-    if (!Number.isFinite(nextBoundary)) return;
-    const timer = setTimeout(
-      () => updateClock((tick) => tick + 1),
-      Math.max(0, Math.min(nextBoundary - Date.now(), 2_147_483_647)),
-    );
-    return () => clearTimeout(timer);
-  }, [approved.data, clockTick]);
-
-  const now = Date.now();
+  const now = useEventClock(approved.data);
   const term = search.trim().toLowerCase();
   const matches = (event) =>
     `${event.title} ${event.description || ''}`.toLowerCase().includes(term);
@@ -149,7 +102,8 @@ export default function StudentEventSection() {
           className="secondary"
           disabled={busy}
           onClick={() => {
-            setVersion((currentVersion) => currentVersion + 1);
+            approved.reload();
+            history.reload();
             registrations.reload();
             rooms.reload();
           }}
@@ -157,20 +111,24 @@ export default function StudentEventSection() {
           Refresh
         </button>
       </div>
-      <StudentEventGroup
+      <EventGroup
         title="Current Events"
-        feed={approved}
+        loading={approved.loading}
+        error={approved.error}
         events={current}
         rooms={rooms.data}
         organizations={organizations.data}
         renderActions={registrationAction}
+        student
       />
-      <StudentEventGroup
-        title="Past Events"
-        feed={history}
+      <EventGroup
+        title="Completed Events"
+        loading={history.loading}
+        error={history.error}
         events={past}
         rooms={rooms.data}
         organizations={organizations.data}
+        student
       />
     </Section>
   );

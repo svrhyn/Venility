@@ -759,10 +759,10 @@ td .field span {
 .attendance-actions .secondary {
   min-width: 5.5rem;
 }
-.student-event-group + .student-event-group {
+.event-group + .event-group {
   margin-top: 1.5rem;
 }
-.student-event-group > h2 {
+.event-group > h2 {
   margin-bottom: 0.75rem;
 }
 .badge {

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { logsDirectory } from './logs.mjs';
 import { chromium, expect } from '@playwright/test';
 import { initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { collection, doc, getDocs, setDoc, updateDoc, Timestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, setDoc, updateDoc, Timestamp } from 'firebase/firestore';
 import { randomUUID } from 'node:crypto';
 
 function reportBrowserResult(message) {
@@ -238,7 +238,7 @@ try {
       .getByText('React Campus Workshop', { exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole('region', { name: 'Past Events' }).getByText('No past events found.'),
+    page.getByRole('region', { name: 'Completed Events' }).getByText('No completed events found.'),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Register for event' }).click();
   await page.getByText(/You’re registered/).waitFor();
@@ -274,10 +274,48 @@ try {
   await section('My registrations');
   await page.getByText('present', { exact: true }).waitFor();
   await section('Events');
-  const studentHistory = page.getByRole('region', { name: 'Past Events' });
+  const studentHistory = page.getByRole('region', { name: 'Completed Events' });
+  const studentCurrent = page.getByRole('region', { name: 'Current Events' });
   const officerTab = await context.newPage();
+  officerTab.on('dialog', (dialog) => dialog.accept());
   await login('officer', officerTab);
   await section('Events', officerTab);
+  const officerCurrent = officerTab.getByRole('region', { name: 'Current Events' });
+  const officerCompleted = officerTab.getByRole('region', { name: 'Completed Events' });
+  const officerCancelled = officerTab.getByRole('region', { name: 'Cancelled Events' });
+  const secondTitle = 'Campus Demo Session';
+  await environment.withSecurityRulesDisabled(async (local) => {
+    const db = local.firestore();
+    const events = await getDocs(collection(db, 'events'));
+    const workshop = events.docs.find((record) => record.data().title === 'React Campus Workshop');
+    const booking = await getDoc(doc(db, 'reservations', workshop.id));
+    const second = doc(collection(db, 'events'));
+    const times = {
+      startsAt: Timestamp.fromMillis(Date.now() + 3_600_000),
+      endsAt: Timestamp.fromMillis(Date.now() + 7_200_000),
+    };
+    await setDoc(second, { ...workshop.data(), ...times, title: secondTitle });
+    await setDoc(doc(db, 'reservations', second.id), {
+      ...booking.data(),
+      ...times,
+      eventId: second.id,
+    });
+  });
+  await expect(officerCurrent.getByRole('heading', { level: 3 })).toHaveText([
+    secondTitle,
+    'React Campus Workshop',
+  ]);
+  await expect(studentCurrent.getByRole('heading', { name: secondTitle })).toBeVisible();
+  await officerCurrent
+    .getByRole('article')
+    .filter({ hasText: secondTitle })
+    .getByRole('button', { name: 'Cancel event' })
+    .click();
+  await expect(officerCancelled.getByRole('heading', { name: secondTitle })).toBeVisible();
+  await expect(officerCurrent.getByRole('heading', { name: secondTitle })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: secondTitle })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Cancelled Events' })).toHaveCount(0);
+
   await environment.withSecurityRulesDisabled(async (local) => {
     const events = await getDocs(collection(local.firestore(), 'events'));
     const workshop = events.docs.find((record) => record.data().title === 'React Campus Workshop');
@@ -286,8 +324,11 @@ try {
       endsAt: Timestamp.fromMillis(Date.now() - 60_000),
     });
   });
-  await officerTab.getByRole('button', { name: 'Refresh', exact: true }).click();
   await officerTab.getByRole('button', { name: 'Mark completed' }).click();
+  await expect(
+    officerCompleted.getByRole('heading', { name: 'React Campus Workshop' }),
+  ).toBeVisible();
+  await expect(officerTab.getByRole('heading', { name: 'React Campus Workshop' })).toHaveCount(1);
   await expect(
     studentHistory.getByRole('heading', { name: 'React Campus Workshop' }),
   ).toBeVisible();
@@ -300,6 +341,13 @@ try {
   await expect(
     studentHistory.getByRole('heading', { name: 'React Campus Workshop' }),
   ).toBeVisible();
+  await expect(page.getByRole('heading', { name: secondTitle })).toHaveCount(0);
+  await officerTab.reload();
+  await section('Events', officerTab);
+  await expect(
+    officerCompleted.getByRole('heading', { name: 'React Campus Workshop' }),
+  ).toBeVisible();
+  await expect(officerCancelled.getByRole('heading', { name: secondTitle })).toBeVisible();
   await officerTab.close();
   await section('Overview');
   await page.getByText('Upcoming events', { exact: true }).waitFor();
@@ -329,7 +377,7 @@ try {
   ).toBe(true);
   if (errors.length) throw new Error(errors.join('\n'));
   reportBrowserResult(
-    'PASS: student signup and password visibility, role sessions and refresh, protected routes, organization and room workflows, event approval/registration/live completion history, centered attendance corrections and persistence, and emulator password reset. No page or console errors or mobile overflow.',
+    'PASS: student signup and password visibility, role sessions and refresh, protected routes, organization and room workflows, event approval/registration/live sorting and role-scoped completion/cancellation, centered attendance corrections and persistence, and emulator password reset. No page or console errors or mobile overflow.',
   );
 } catch (error) {
   await page.screenshot({ path: '.screenshots/failure.png', fullPage: true });
